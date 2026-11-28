@@ -7,6 +7,7 @@
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "hardware/structs/sio.h"
+#include "hardware/structs/busctrl.h"
 #include "hardware/sync.h"
 #include "hardware/watchdog.h"
 
@@ -329,6 +330,9 @@ void cvk_start(const cvk_config_t *c) {
     memcpy(mb + MB_SND, cvk_silence, MB_SND_LEN);   // the raw PSG bytes: zeros would be a tone
     for (uint i = 0; i < MB_SIZE; i++) mb_put(i, mb[i]);
     __dmb();
+    // Core 1 answers the console. It goes first on the bus, so core 0 and DMA can't make a byte late.
+    busctrl_hw->priority = BUSCTRL_BUS_PRIORITY_PROC1_BITS;
+    while (!(busctrl_hw->priority_ack & BUSCTRL_BUS_PRIORITY_ACK_BITS)) tight_loop_contents();
     multicore_launch_core1(serve);
     ht_mark(HT_Y_BOOT, timer_hw->timerawl, HM_SERVE, 0);
     watch(sio_hw->gpio_in, time_us_32());   // drive the bus now if the console is on
