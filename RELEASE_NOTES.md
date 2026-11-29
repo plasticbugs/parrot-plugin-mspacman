@@ -1,1 +1,3 @@
-Fixes stray tiles and wrong border colours on consoles without the Super Game Module. The cart now answers the console on time while the emulator is busy.
+Only the README inside the plugin changed: its trademark line.
+
+Source: https://github.com/plasticbugs/parrot-plugin-mspacman/tree/v0.1.4
