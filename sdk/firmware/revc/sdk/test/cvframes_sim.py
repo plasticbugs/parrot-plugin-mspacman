@@ -10,7 +10,8 @@ the plugin's build made: PLUGIN.elf's folder has cvframes/gbkernel.bin),
 interpreted here instruction by instruction and laid out as Z80 machine
 cycles (cvplay/CVSERVE.md's timing; sdplayer/test/cvserve_sim.py's bus):
 its opcode fetches and operands from the fixed bank, its list's bytes from
-$C000 on, the four selects of a frame's start, the NMI through the BIOS's
+$9000 on ($C000 in older kernels), the four selects of a frame's start, the
+NMI through the BIOS's
 vector, the I/O cycles of its VDP and PSG writes (with the PSG's wait), the
 stack and its counters in RAM. The lists are sw_host's (--lists, as
 starwars/test/console.sh makes them), or made up here in their shapes: runs
@@ -124,17 +125,24 @@ class Kernel:
         self.sp, self.pc, self.r = 0x7400, 0x8065, 0          # frame: (the VDP and PSG are set up)
         self.F = False                     # the VDP's flag
         self.next_vbl = bus.t + 200 * T
-        self.frame = -1                    # the list at $C000
+        self.frame = -1                    # the list at LIST_AT
+        # where the kernel takes its list (LD HL,LIST after the seq select): $9000, the
+        # kernel's 8K (A12 picks the list's bank), or $C000 in older kernels (A14)
+        j = bytes(image[:0x400]).find(bytes([0xf6, 0xf0, 0x6f, 0x7e, 0x21]))
+        self.list_at = image[j + 5] | image[j + 6] << 8 if j >= 0 else 0xc000
+        self.list_end = 0xff80 if self.list_at == 0xc000 else self.list_at + 0x1000
         self.exp = []                      # the byte each of bus.checks should read (None: any)
         self.frame_sel = []                # (index into bus.selects, frame) of each frame's start
         self.reports = []                  # (index into bus.selects, slot, nibble)
         self.ended = False
 
+    def in_list(self, a): return self.list_at <= a < self.list_end or (self.list_at == 0xc000 and a >= 0xc000)
+
     def peek(self, a):
-        if a >= 0xc000:
-            if a >= 0xffc0: return 0
+        if a >= 0xffc0: return 0
+        if self.in_list(a):
             l = self.lists[self.frame] if 0 <= self.frame < len(self.lists) else b'\0\0'
-            return l[a - 0xc000] if a - 0xc000 < len(l) else 0
+            return l[a - self.list_at] if a - self.list_at < len(l) else 0
         if a >= 0x8000: return self.img[a - 0x8000]
         if a >= 0x6000: return self.ram[a & 0x3ff]
         return {0x66: 0xc3, 0x67: 0x21, 0x68: 0x80}.get(a, 0xff)
@@ -143,7 +151,7 @@ class Kernel:
         n0, s0 = len(self.bus.checks), len(self.bus.selects)
         v = self.peek(a)
         self.bus.cycle(kind, a, refresh)
-        if len(self.bus.checks) > n0: self.exp.append(None if a >= 0xffc0 or (a >= 0xc000 and self.frame >= len(self.lists)) else v)
+        if len(self.bus.checks) > n0: self.exp.append(None if a >= 0xffc0 or (self.in_list(a) and self.frame >= len(self.lists)) else v)
         if len(self.bus.selects) > s0:
             n = a & 63
             if n >= 48:
@@ -352,7 +360,8 @@ def run(elf, kernel, lists, seed, bounce=0.0, publish_us=300, quiet=False, psg_w
                 f = pubs[pi][1]; pi += 1
                 assert not cpu.ram.get(A_READY, 0), 'list %d published before %d was taken' % (f, f - 1)
                 which = 0 if cpu.ram[A_TAKEN] != lram else 1
-                for i, b in enumerate(lists[f]): lmem[which * BANK + mega_index(i)] = b
+                lo = (k.list_at - 0x8000) & 0x3fff        # the list's place in its bank ($1000 at $9000, 0 at $C000)
+                for i, b in enumerate(lists[f]): lmem[which * BANK + mega_index(lo + i)] = b
                 cpu.ram[A_READY] = lram + which * BANK
             if cpu.r[15] == top:           # a quiet bus: whole turns of the main loop at a time
                 nxt = bus.times[min(bisect.bisect_right(bus.times, cpu.t), len(bus.times) - 1)]

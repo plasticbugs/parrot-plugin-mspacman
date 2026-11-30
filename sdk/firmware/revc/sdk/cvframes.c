@@ -28,6 +28,10 @@
 #define CONFIRM     3
 
 #define BANK 0x4000
+// the list is at CVF_LIST_AT ($9000-$9FFF), in the kernel's 8K: A12 picks its bank
+#define LIST_BIT BIT(12)
+#define LIST_OFF ((uint32_t)CVF_LIST_AT - 0x8000u)
+_Static_assert(CVF_LIST_AT == 0x9000 && CVF_LIST_MAX == 0x1000, "cvfserve.S's bank bit is A12");
 static uint8_t fixed_ram[BANK] __attribute__((aligned(4)));     // the kernel
 static uint8_t handoff_ram[BANK] __attribute__((aligned(4)));   // handoff.asm, RST 0 past it, in both halves
 static uint8_t list_ram[2][BANK] __attribute__((aligned(4)));   // the lists, permuted
@@ -112,7 +116,7 @@ static const uint8_t *__scratch_x("serve") __attribute__((noinline)) on_select(u
     cur = frame_select(SELECT_N(in), cur);
     do {
         in = sio_hw->gpio_in;
-        const uint8_t *b = in & A14_BIT ? cur : fixed;
+        const uint8_t *b = in & LIST_BIT ? cur : fixed;
         sio_hw->gpio_out = (uint32_t)b[MEGA_INDEX(in)] << PD_SHIFT | LED_BIT;
     } while ((in & SEL_MASK) == SEL_ADDR);
     return cur;
@@ -172,7 +176,7 @@ static void __scratch_x("serve") __attribute__((noreturn, noinline)) serve(void)
     const uint8_t *fixed = fixed_ram, *cur = f_taken;
     for (;;) {
         uint32_t in = sio_hw->gpio_in;
-        const uint8_t *b = in & A14_BIT ? cur : fixed;
+        const uint8_t *b = in & LIST_BIT ? cur : fixed;
         sio_hw->gpio_out = (uint32_t)b[MEGA_INDEX(in)] << PD_SHIFT | LED_BIT;
         if ((in & SEL_MASK) == SEL_ADDR) cur = on_select(in, fixed, cur);
         else if (!(in & PINS) && on_header(in)) break;
@@ -206,10 +210,10 @@ void cvf_bus_counts(uint32_t *unsel, uint32_t *early, uint32_t *unhdr) {
 }
 
 bool cvf_publish(const uint8_t *list, size_t n) {
-    if (f_ready || n > BANK) return false;
+    if (f_ready || n > CVF_LIST_MAX) return false;
     const uint8_t *taken = f_taken;
     uint8_t *buf = list_ram[0] == taken ? list_ram[1] : list_ram[0];
-    for (size_t i = 0; i < n; i++) buf[bindex((uint32_t)i)] = perm_lut[list[i]];
+    for (size_t i = 0; i < n; i++) buf[bindex(LIST_OFF + (uint32_t)i)] = perm_lut[list[i]];
     __dmb();
     f_ready = buf;
     return true;

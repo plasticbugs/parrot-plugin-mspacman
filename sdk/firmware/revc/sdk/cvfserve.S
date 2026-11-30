@@ -31,7 +31,10 @@
 #error "cvfserve.S: A0-A5 on GPIO 0, 1, 2, 4, 6, 9 (the select's n)"
 #endif
 #if GPIO_A14 != 8
-#error "cvfserve.S: A14 on GPIO 8 (the bank; perm.h's MEGA_INDEX)"
+#error "cvfserve.S: A14 on GPIO 8 (perm.h's MEGA_INDEX)"
+#endif
+#if GPIO_A12 != 11
+#error "cvfserve.S: A12 on GPIO 11 (the bank: the list at $9000-$9FFF)"
 #endif
 
 #define SIO_BASE     0xd0000000
@@ -63,9 +66,11 @@
         .thumb
 
 // r0 = the pins (gpio_in); r3 = the byte for them: 9 cycles. r1, r2 scratch.
-// (r7 is the list's bank less the kernel's: A14, GPIO 8, picks.)
+// (r7 is the list's bank less the kernel's: A12, GPIO 11, picks: the list
+// at $9000-$9FFF, in the kernel's 8K, gbkernel.asm's LIST. The selects at
+// $FF80+ have A12 too: their bytes are the list bank's, as they were.)
 .macro LOOKUP
-        sbfx    r2, r0, #8, #1              // A14: all ones, or 0
+        sbfx    r2, r0, #11, #1             // A12: all ones, or 0
         ands    r2, r7
         add     r2, r12
         lsrs    r3, r0, #1                  // perm.h's MEGA_INDEX: GPIO 0-7 and 9-14

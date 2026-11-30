@@ -5,17 +5,23 @@
 ; tiles and the sound into PSG bytes. This kernel, served as the fixed bank
 ; at $8000, does one thing each TV frame: at the start of vertical blank it
 ; reports the controller to the cart, takes that frame's command list at
-; $C000, and runs it.
+; $9000, and runs it.
+;
+; The list is in the kernel's own 8K ($8000-$9FFF): the cart serves $9000-
+; $9FFF from the list's bank (A12 picks it), so through a frame A13-A15
+; stay as they are and the console's /8000 select stays the one active,
+; but for the frame start's selects at $FF80+. A list is 4K at most (a
+; frame's time holds about 2,600 bytes).
 ;
 ; Frame start (NMI, then the kernel leaves its wait loop):
 ;   read $FFC0+dirs     joystick bits 0-3 as read (low = pressed)
 ;   read $FFE0+key      keypad nibble as read ($F = none)
 ;   read $FFD0+fires    bit 0 left fire, bit 1 right fire (low = pressed)
 ;   read $FFF0+seq      seq counts frames mod 16; the cart answers this read
-;                       by putting the next list at $C000 (an empty one if
+;                       by putting the next list at $9000 (an empty one if
 ;                       it has none ready). Each list runs once.
 ;
-; A list, at $C000:
+; A list, at $9000:
 ;   vertical blank part, VRAM writes as fast as the Z80 goes
 ;     1 lo hi n d*n     VRAM run: address lo, hi|$40, n bytes (1-255)
 ;     2 n d*n           PSG bytes
@@ -50,7 +56,7 @@ STACK_TOP       EQU     0x7400
 FRAMES          EQU     0x7000          ; NMIs so far
 SEEN            EQU     0x7001          ; FRAMES when the last frame started
 SEQ             EQU     0x7002          ; frames started
-LIST            EQU     0xC000
+LIST            EQU     0x9000          ; (cvframes.h: CVF_LIST_AT)
 
                 ORG     0x8000
                 DB      0x55,0xAA               ; skip the BIOS title screen
@@ -130,7 +136,7 @@ frame:          ld      hl,FRAMES
                 and     0x0F
                 or      0xF0
                 ld      l,a
-                ld      a,(hl)                  ; the cart puts this frame's list at $C000
+                ld      a,(hl)                  ; the cart puts this frame's list at $9000
                 ld      hl,LIST
 
 ; ---- vertical blank part -------------------------------------------------
@@ -229,4 +235,5 @@ vdp_init:       ld      hl,vdp_regs
 vdp_regs:       DB      0x02,0x80, 0x80,0x81, 0x06,0x82, 0xFF,0x83
                 DB      0x03,0x84, 0x36,0x85, 0x07,0x86, 0x01,0x87
 
+                ASSERT  $ <= LIST                ; (the kernel below its list)
                 SAVEBIN "gbkernel.bin",0x8000,0x4000

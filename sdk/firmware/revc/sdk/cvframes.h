@@ -4,10 +4,12 @@
 // menu's own Game Boy mode works the same way).
 //
 //   core 1  serves the kernel as a MegaCart: its 16K at $8000-$BFFF, and at
-//           $C000-$FFFF the list for this frame. Each frame the kernel reads
+//           $9000-$9FFF (A12 high) the list for this frame, in the kernel's
+//           own 8K, so the address's top lines and the console's /8000
+//           select stay as they are through a frame. Each frame the kernel reads
 //           $FFC0+joystick, $FFD0+fires and $FFE0+keypad (the controller, in
 //           the address), then $FFF0+seq, which makes the newest list the
-//           plugin published the one at $C000. With nothing new, the last
+//           plugin published the one at $9000. With nothing new, the last
 //           list runs again: a list must leave the console as it found it if
 //           it runs twice (nescv's and gbcv's do: VRAM writes, registers and
 //           PSG bytes, all absolute). On RESET (a settled header read more
@@ -72,8 +74,10 @@ void cvf_input(uint8_t *joy, uint8_t *fire, uint8_t *key);
 
 // a list for the console's next frame, copied into the bank it isn't
 // running; false (and nothing copied) while the last one published hasn't
-// been taken yet. n <= CVF_LIST_MAX.
-#define CVF_LIST_MAX 0x4000
+// been taken yet. n <= CVF_LIST_MAX: the list's 4K at $9000 (a frame's time
+// holds about 2,600 bytes of one).
+#define CVF_LIST_AT  0x9000
+#define CVF_LIST_MAX 0x1000
 bool cvf_publish(const uint8_t *list, size_t n);
 bool cvf_waiting(void);                    // one published, not taken yet
 
