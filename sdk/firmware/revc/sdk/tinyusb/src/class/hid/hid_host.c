@@ -613,7 +613,11 @@ static void process_set_config(tuh_xfer_t* xfer) {
   switch (state) {
     case CONFG_SET_IDLE: {
       // Idle rate = 0 mean only report when there are changes
-      const uint16_t idle_rate = 0;
+      // cvcart: an interface that isn't a boot keyboard's or mouse's (a game pad's) is asked for its report every
+      // CFG_TUH_HID_IDLE_NONBOOT x 4 ms at rest too, so that a report lost on the way (a press or a release, which
+      // a pad sends once) is made good by the next. A device that doesn't do SET_IDLE stalls it, as for 0.
+      const uint16_t idle_rate = (p_hid->itf_protocol == HID_ITF_PROTOCOL_NONE)
+                                 ? (uint16_t) (CFG_TUH_HID_IDLE_NONBOOT << 8) : 0; // (wValue: duration << 8 | report ID)
       const uintptr_t next_state = (p_hid->itf_protocol != HID_ITF_PROTOCOL_NONE)
                                    ? CONFIG_SET_PROTOCOL : CONFIG_GET_REPORT_DESC;
       queued = hidh_set_idle(daddr, itf_num, idle_rate, process_set_config, next_state);

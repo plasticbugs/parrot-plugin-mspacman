@@ -42,11 +42,23 @@ typedef struct {
   uint8_t  poll_port;        // cvcart: the port hub_poll() read last
   uint32_t poll_at_ms;       // cvcart: when it reads the next
   uint32_t busy_ms;          // cvcart: when busy was set
+  uint16_t retried;          // cvcart: ports (bit n = port n) a poll has started over once, till enabled or empty
+  uint16_t left;             // cvcart: ports given up on (port_errors()), till read empty or a connection change
+  uint8_t  errors[16];       // cvcart: each port's disables counted by port_errors() (at most HUB_PORT_ERRORS_MAX - 1)
+  uint32_t errors_ms[16][2]; // cvcart: when the last of them were, oldest first
 } hub_interface_t;
 
 // cvcart: hub_poll() reads one port's status this often. A Genesys GL3523 (Anker) never answers its status
 // endpoint, so a device plugged into it, or pulled out, is seen only this way.
 #define HUB_POLL_MS 100
+
+// cvcart: a port the hub keeps disabling with a device on it that brings no data is given up on: the
+// HUB_PORT_ERRORS_MAX-th disable within HUB_PORT_ERRORS_MS takes the device away and leaves the port alone till it
+// reads empty (a real unplug), a connection change is flagged, or the cart starts again. Otherwise each disable is
+// an unplug and a plug, and such a device would be enumerated again and again for good (port_errors()).
+#define HUB_PORT_ERRORS_MAX 3
+#define HUB_PORT_ERRORS_MS  10000
+TU_VERIFY_STATIC(HUB_PORT_ERRORS_MAX - 1 == 2, "errors_ms holds HUB_PORT_ERRORS_MAX - 1 times");
 
 typedef struct {
   TUH_EPBUF_DEF(status_change, 4); // interrupt endpoint
@@ -248,9 +260,74 @@ void hub_close(uint8_t dev_addr) {
 // cvcart: what the status endpoint and hub_poll() see, for a diagnostic screen (Pad Test). Weak, does nothing by
 // default. what 1: the status endpoint answered (value = the result << 8 | its change bitmap); 2: a poll found a
 // change (value = the port << 16 | the port's change bits); 3: the status endpoint could not be armed; 4: a change
-// whose handling was dropped (its device gone part-way) was given up after a second.
+// whose handling was dropped (its device gone part-way) was given up after a second; 5: a port taken as unplugged,
+// or unplugged and plugged in again, by its status (value = the port << 24 | the address of the device usbh had
+// there, 0 if none, << 16 | the port's status: bit 0 connected, bit 1 enabled); 6: a port given up on, its device
+// taken away (port_errors(); value as for 5).
 TU_ATTR_WEAK void tuh_hub_diag_cb(uint8_t daddr, uint8_t what, uint32_t value) {
   (void) daddr; (void) what; (void) value;
+}
+
+// cvcart: each port status hub_poll() reads, for a diagnostic screen (Pad Test). Weak, does nothing by default.
+TU_ATTR_WEAK void tuh_hub_poll_cb(uint8_t daddr, uint8_t port, uint16_t status, uint16_t change) {
+  (void) daddr; (void) port; (void) status; (void) change;
+}
+
+// cvcart: the address of the device usbh has on this port of the hub, 0 if none
+static uint8_t port_device(uint8_t hub_addr, uint8_t hub_port) {
+  for (uint8_t a = 1; a <= CFG_TUH_DEVICE_MAX + CFG_TUH_HUB; a++) {
+    tuh_bus_info_t bus;
+    if (tuh_connected(a) && tuh_bus_info_get(a, &bus) && bus.hub_addr == hub_addr && bus.hub_port == hub_port) {
+      return a;
+    }
+  }
+  return 0;
+}
+
+// cvcart: a disable of the port by the hub (C_PORT_ENABLE, or read disabled by a poll) with device `there` on it.
+// True if the port is to be given up on: the HUB_PORT_ERRORS_MAX-th disable within HUB_PORT_ERRORS_MS, with no data
+// brought by the device in between (one that has brought data starts the count again).
+static bool port_errors(hub_interface_t* p_hub, uint8_t port, uint8_t there) {
+  if (port >= 16) {
+    return false;
+  }
+  const uint32_t now = tusb_time_millis_api();
+  uint8_t* n = &p_hub->errors[port];
+  uint32_t* at = p_hub->errors_ms[port];
+  if (tuh_data_seen(there)) {
+    *n = 0;
+  }
+  if (*n == HUB_PORT_ERRORS_MAX - 1) {
+    if (now - at[0] <= HUB_PORT_ERRORS_MS) {
+      *n = 0;
+      p_hub->left |= (uint16_t) (1u << port);
+      return true;
+    }
+    at[0] = at[1];
+    *n = 1;
+  }
+  at[(*n)++] = now;
+  return false;
+}
+
+// cvcart: the port counts from nothing again
+static void port_unleave(hub_interface_t* p_hub, uint8_t port) {
+  if (port < 16) {
+    p_hub->left &= (uint16_t) ~(1u << port);
+    p_hub->errors[port] = 0;
+  }
+}
+
+// cvcart: every hub's ports given up on are tried again (the next read of each enumerates its device), as after a
+// real unplug: a diagnostic screen's choice (Pad Test's mode keys)
+void tuh_hub_retry_ports(void) {
+  for (uint8_t i = 0; i < CFG_TUH_HUB; i++) {
+    hub_interface_t* p_hub = &hub_itfs[i];
+    p_hub->retried = 0;
+    for (uint8_t port = 0; port < 16; port++) {
+      port_unleave(p_hub, port);
+    }
+  }
 }
 
 // cvcart: the status endpoint armed, unless it already is: a change hub_poll() found ends with usbh or
@@ -599,11 +676,21 @@ static void process_new_status(tuh_xfer_t* xfer) {
         //TU_VERIFY(port_status.status_current.port_power && port_status.status_current.port_enable, );
 
         // Acknowledge Port Connection Change
+        port_unleave(get_hub_itf(daddr), port_num); // cvcart: a real unplug and plug, as the hub saw it
         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_CONNECTION_CHANGE,
                                            process_new_status, STATE_CHECK_CONN);
       } else if (port_status->change.port_enable) {
+        // cvcart: the hub disabled the port (an error, or a disconnect it didn't flag) with a device on it: an
+        // unplug and a plug, as Linux takes it, so the device is enumerated again (STATE_CHECK_CONN). A port that
+        // keeps being disabled is given up on (port_errors()): STATE_CHECK_CONN then only takes the device away.
+        const uint8_t there = port_status->status.port_enable ? 0 : port_device(daddr, port_num);
+        if (there) {
+          const bool leave = port_errors(get_hub_itf(daddr), port_num, there);
+          tuh_hub_diag_cb(daddr, leave ? 6 : 5,
+                          (uint32_t) port_num << 24 | (uint32_t) there << 16 | port_status->status.value);
+        }
         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_ENABLE_CHANGE,
-                                           process_new_status, STATE_COMPLETE);
+                                           process_new_status, there ? STATE_CHECK_CONN : STATE_COMPLETE);
       } else if (port_status->change.suspend) {
         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_SUSPEND_CHANGE,
                                            process_new_status, STATE_COMPLETE);
@@ -617,9 +704,11 @@ static void process_new_status(tuh_xfer_t* xfer) {
       break;
 
     case STATE_CHECK_CONN: {
+      // cvcart: a port given up on (port_errors()) only has its device taken away
+      const bool left = port_num < 16 && (get_hub_itf(daddr)->left & (1u << port_num));
       const hcd_event_t event = {
         .rhport     = usbh_get_rhport(daddr),
-        .event_id   = port_status->status.connection ? HCD_EVENT_DEVICE_ATTACH : HCD_EVENT_DEVICE_REMOVE,
+        .event_id   = port_status->status.connection && !left ? HCD_EVENT_DEVICE_ATTACH : HCD_EVENT_DEVICE_REMOVE,
         .connection = {
           .hub_addr = daddr,
           .hub_port = port_num
@@ -654,19 +743,82 @@ static void process_new_status(tuh_xfer_t* xfer) {
 // never does: the stack missed every device plugged into it, and every one pulled out. So each port's status is
 // also read over EP0, one port every HUB_POLL_MS, and a change goes the way the status endpoint's would.
 //--------------------------------------------------------------------+
+// A device that goes and comes back between two reads of its port (a pad's mode switch: it re-enumerates in a
+// moment) leaves the port connected but disabled, as a hub disables a port on a disconnect. A hub should flag that
+// as a connection change, but one that doesn't (a GL3523) leaves usbh with a device at an address nothing answers
+// any more, while the device waits at address 0. So a port read with no change flagged is taken by its status:
+//  - a device usbh has, and nothing connected: an unplug;
+//  - connected but disabled: an unplug (of the device usbh has there, if any) and a plug, which resets the port
+//    and enumerates it again. With no device there (an enumeration that failed), once: not again till the port
+//    has been read enabled or empty. A port that keeps being disabled is given up on (port_errors()): its device
+//    is taken away, and the port left alone till it reads empty.
+// True if an event went to usbh (then this ends the change's handling, or usbh does after the enumeration).
+static bool poll_unflagged(uint8_t daddr, uint8_t port, const hub_port_status_response_t* st) {
+  hub_interface_t* p_hub = get_hub_itf(daddr);
+  const uint16_t bit = (uint16_t) (1u << port);
+  const bool connected = st->status.connection, enabled = st->status.port_enable;
+  if (enabled || !connected) {
+    p_hub->retried &= (uint16_t) ~bit;
+  }
+  if (!connected) {
+    port_unleave(p_hub, port);
+  }
+
+  const uint8_t there = port_device(daddr, port);
+  hcd_event_t event = {
+    .rhport     = usbh_get_rhport(daddr),
+    .event_id   = HCD_EVENT_DEVICE_ATTACH,
+    .connection = {
+      .hub_addr = daddr,
+      .hub_port = port
+    }
+  };
+  uint8_t what = 5;
+  if (there && !connected) {
+    event.event_id = HCD_EVENT_DEVICE_REMOVE;
+  } else if (p_hub->left & bit) {
+    if (!there) {
+      return false; // given up on: left alone
+    }
+    event.event_id = HCD_EVENT_DEVICE_REMOVE; // (a device that came back meanwhile)
+    what = 6;
+  } else if (!(connected && !enabled && (there || !(p_hub->retried & bit)))) {
+    return false;
+  } else if (there && port_errors(p_hub, port, there)) {
+    event.event_id = HCD_EVENT_DEVICE_REMOVE;
+    what = 6;
+  }
+  if (event.event_id == HCD_EVENT_DEVICE_ATTACH) {
+    p_hub->retried |= bit;
+  }
+  TU_LOG_DRV("HUB port %u: status %04x with no change flagged, device %u\r\n", port, st->status.value, there);
+  tuh_hub_diag_cb(daddr, what, (uint32_t) port << 24 | (uint32_t) there << 16 | st->status.value);
+  hcd_event_handler(&event, false);
+  if (event.event_id == HCD_EVENT_DEVICE_REMOVE) {
+    (void) hub_edpt_status_xfer(daddr); // (an attach's ends in usbh, after the enumeration)
+  }
+  return true;
+}
+
 static void poll_status_cb(tuh_xfer_t* xfer) {
   const uint8_t daddr = xfer->daddr;
   hub_interface_t* p_hub = get_hub_itf(daddr);
   TU_VERIFY(p_hub->ep_in != 0,); // closed
 
   const hub_port_status_response_t* st = get_port_status(daddr);
-  if (xfer->result == XFER_RESULT_SUCCESS && xfer->actual_len >= sizeof(hub_port_status_response_t) &&
-      (st->change.value & 0x1F) != 0) { // (bits 0-4 are the change bits)
-    tuh_hub_diag_cb(daddr, 2, (uint32_t) tu_le16toh(xfer->setup->wIndex) << 16 | st->change.value);
-    tuh_xfer_t as_reported = *xfer;
-    as_reported.user_data  = STATE_CLEAR_CHANGE; // as if the status endpoint had named the port
-    process_new_status(&as_reported);            // ends with hub_edpt_status_xfer(), here or in usbh
-    return;
+  const uint8_t port = (uint8_t) tu_le16toh(xfer->setup->wIndex);
+  if (xfer->result == XFER_RESULT_SUCCESS && xfer->actual_len >= sizeof(hub_port_status_response_t) && port < 16) {
+    tuh_hub_poll_cb(daddr, port, st->status.value, st->change.value);
+    if ((st->change.value & 0x1F) != 0) { // (bits 0-4 are the change bits)
+      tuh_hub_diag_cb(daddr, 2, (uint32_t) port << 16 | st->change.value);
+      tuh_xfer_t as_reported = *xfer;
+      as_reported.user_data  = STATE_CLEAR_CHANGE; // as if the status endpoint had named the port
+      process_new_status(&as_reported);            // ends with hub_edpt_status_xfer(), here or in usbh
+      return;
+    }
+    if (poll_unflagged(daddr, port, st)) {
+      return;
+    }
   }
   p_hub->busy = false;
 }

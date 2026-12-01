@@ -3,7 +3,8 @@
 //
 // A pad whose descriptor has a Joystick or Game Pad application collection
 // says where each of its controls is in its input report: the sticks (X, Y
-// and Z, Rz, or Rx, Ry), the hat (the d-pad) and the buttons, numbered from
+// and Z, Rz, or Rx, Ry when it has no Z and Rz: a DualShock 4 has all four,
+// its triggers on Rx and Ry), the hat (the d-pad) and the buttons, numbered from
 // 1. Their place is known that way; what each numbered button is is not, as
 // makers number them as they like. So the button numbers go through a table
 // chosen by maker:
@@ -15,6 +16,11 @@
 //                              7 ZL, 8 ZR, 9 minus, 10 plus, 11 / 12 stick
 //                              clicks, 13 home, 14 capture (DualShock 4 and
 //                              Logitech's D mode number them this way)
+//
+// The application collection can be a Joystick (the F310 in D mode says it
+// is one), a Game Pad or a Multi-axis Controller. The hat can be 8 ways
+// (0-7), 4 (0-3) or degrees (0-315, 0-359); a value past its range is
+// centred.
 //
 // Plain C with no Pico dependencies: the firmware and the Mac tests share it.
 #pragma once
@@ -47,6 +53,15 @@ typedef struct {
 
 // Read a report descriptor. True if it is a pad (and h knows its layout).
 bool hidpad_parse(hidpad_t *h, const uint8_t *desc, uint16_t len, uint16_t vid);
+
+// A pad known by its VID:PID whose own descriptor didn't come (or didn't
+// read as a pad): a descriptor of its layout to read it with instead, and
+// its length. NULL: none kept. Only Logitech's F310 in D mode (046D:C216)
+// for now.
+const uint8_t *hidpad_known_desc(uint16_t vid, uint16_t pid, uint16_t *len);
+
+// CRC-16/CCITT-FALSE of a descriptor, for a test screen to tell one from another
+uint16_t hidpad_crc(const uint8_t *d, uint16_t len);
 
 // A report from the pad (its id first, if it has ids). True if it was the
 // one with the controls and h->pad is up to date.

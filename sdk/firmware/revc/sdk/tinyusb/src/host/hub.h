@@ -175,6 +175,13 @@ void tuh_hub_scan_cb(uint8_t daddr, uint8_t port, uint16_t status, uint16_t chan
 // passed). Weak, does nothing by default.
 void tuh_hub_diag_cb(uint8_t daddr, uint8_t what, uint32_t value);
 
+// cvcart: each port status hub_poll() reads, change bits and all (a diagnostic screen may define it). Weak, does
+// nothing by default.
+void tuh_hub_poll_cb(uint8_t daddr, uint8_t port, uint16_t status, uint16_t change);
+
+// cvcart: every hub's ports given up on after repeated errors are tried again (hub.c, port_errors())
+void tuh_hub_retry_ports(void);
+
 // cvcart: usbh calls this when its events are handled: each hub's ports are read in turn, as a GL3523 never
 // reports a change on its status endpoint. enumerating: a device is being enumerated or waits to be; quiet: no
 // control transfer in flight or queued, and no deferred call.

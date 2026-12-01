@@ -7,6 +7,11 @@
 //   Switch mode): swpro.c, which starts the pad and reads its full reports
 //   plain HID pads (D-input: 8BitDo's SN30 Pro, DualShock 4, Logitech's D
 //   mode...): hidpad.c, from their report descriptor
+//   Xbox pads (XInput: Xbox 360 wired, the Xbox 360 Wireless Receiver's
+//   four, Xbox One and Series, the original Xbox's, Logitech's X mode):
+//   xinput.c, through TinyUSB's class driver here (cvpad_xi.h). TinyUSB
+//   0.21 (sdk/tinyusb) only. A plugin with TinyUSB class drivers of its own
+//   defines CVPAD_OWN_APP_DRIVERS and lists CVPAD_XI_DRIVER with them.
 //
 // Keyboards and mice are let be (SCUMM's usbinput.c is for those).
 //
@@ -21,9 +26,11 @@
 //                    plugged in, and can panic (sdk/tinyusb/VENDORED.md).
 //   cvpad_task()     nothing now (the timer does it); plugins written
 //                    before call it each pass of their loop, harmlessly
-//   cvpad_get(n, &p) pad n's state, once it has sent one. A button pressed
-//                    and let go between two calls is still down in the
-//                    second: a tap shorter than a frame isn't lost.
+//   cvpad_get(n, &p) pad n's state: a HID or Xbox pad's at once (at rest
+//                    until it sends one), a Switch pad's once it's started.
+//                    A button pressed and let go between two calls is
+//                    still down in the second: a tap shorter than a frame
+//                    isn't lost.
 //
 // TinyUSB is run from that timer only: a plugin must not call tuh_* from
 // its loop (cvpad_set_tick() gives it a turn in the timer's context).
@@ -53,8 +60,9 @@ void cvpad_stop(void);
 // that resets the USB controller itself next (the menu, before a plugin)
 void cvpad_drop(void);
 
-// pad n's state (false while there's none in slot n, or it hasn't sent its
-// state yet: a Switch pad takes a moment to start)
+// pad n's state (false while there's none in slot n, or it's a Switch pad
+// that hasn't started yet: that takes a moment). A HID or Xbox pad is at
+// rest until its first report: many send one only when something moves.
 bool cvpad_get(int n, gamepad_t *p);
 
 // some pad holds all of these buttons (GP_*) now. Unlike cvpad_get() it
@@ -72,7 +80,9 @@ bool cvpad_seen(void);
 // a plugin's frame can lose to the pads (for its note to the menu)
 uint32_t cvpad_task_max_us(void);
 
-// what's in slot n, for a screen: "SWITCH PRO", "HID PAD", or NULL
+// what's in slot n, for a screen: "SWITCH PRO", "HID PAD", "XBOX 360",
+// "XBOX 360 WIRELESS" (a pad on the receiver), "XBOX ONE", "XBOX" (the
+// original's), or NULL
 const char *cvpad_kind(int n);
 
 // the directions a pad holds (GP_UP, GP_DOWN, GP_LEFT, GP_RIGHT): its
@@ -81,19 +91,23 @@ const char *cvpad_kind(int n);
 uint32_t cvpad_dirs(const gamepad_t *p);
 
 // ---- for a test's screen (padtest/plugin) and a plugin's notes ------------------
-enum { CVPAD_NONE, CVPAD_SWITCH, CVPAD_HID };
+enum { CVPAD_NONE, CVPAD_SWITCH, CVPAD_HID, CVPAD_XINPUT };
 
 typedef struct {
     uint8_t driver;             // CVPAD_*
-    uint8_t daddr, idx;         // its device address and HID interface
+    uint8_t daddr, idx;         // its device address and HID interface (an Xbox pad: its interface number)
     uint16_t vid, pid;
-    uint16_t desc_len;          // its HID report descriptor's length
-    bool live;                  // a state has come
+    uint16_t desc_len;          // its HID report descriptor's length (0: it didn't come)
+    uint16_t desc_crc;          // ...its CRC-16 (hidpad_crc), to tell one pad's from another's
+    bool builtin;               // read with the descriptor kept for it (hidpad_known_desc)
+    bool live;                  // its state can be read (cvpad_get)
     gamepad_t pad;              // the state now (unlatched)
     // reports: all that came; of them: the pad's state, empty ones (a
     // transfer that failed); by_id: Switch 0x30, 0x21, 0x81, others (a HID
-    // pad: those read as its state, and those not)
+    // pad: those read as its state, and those not; an Xbox pad: its state,
+    // the receiver's presence packets, others it knows, unknown)
     uint32_t reports, states, empty, by_id[4];
+    uint32_t failed, stalls;    // receives that failed; of them, those the pad stalled
     uint32_t sent, send_busy;   // reports sent to the pad; tries refused (the endpoint busy)
     uint32_t rearm_failed, rearmed; // receives refused; (the count the task has made good)
     uint32_t mount_us, last_us; // when it was mounted; when its last report came
@@ -103,9 +117,12 @@ typedef struct {
     uint16_t raw_len;
     // a Switch pad's start (swpro.h): the step it is on (SWPRO_*), the
     // tries so far at it, each step's result, the start's length once done
+    // (an Xbox pad: step XI_STEP_*, restarts as xinput_t's)
     uint8_t step, tries, result[8];
     uint32_t restarts, start_us;
     bool calibrated;
+    uint8_t xtype, player;      // an Xbox pad: XI_* (xinput.h), the number its light shows
+    bool present;               // ...a pad is there (the receiver's come and go)
 } cvpad_info_t;
 
 // slot n's pad, as it is now; false: none there

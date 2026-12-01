@@ -73,8 +73,8 @@ bool hidpad_parse(hidpad_t *h, const uint8_t *d, uint16_t len, uint16_t vid) {
         if (type != 0) continue;            // reserved
         switch (tag) {
         case 10:                            // collection
-            if (u == 1 && pad_depth < 0 && nusage &&
-                (usage[0] == 0x10004 || usage[0] == 0x10005))       // Joystick, Game Pad
+            if (u == 1 && pad_depth < 0 && nusage &&                 // Joystick, Game Pad, Multi-axis Controller
+                (usage[0] == 0x10004 || usage[0] == 0x10005 || usage[0] == 0x10008))
                 pad_depth = depth;
             depth++;
             break;
@@ -154,8 +154,10 @@ bool hidpad_report(hidpad_t *h, const uint8_t *r, uint16_t len) {
     int32_t v[HP_FIELDS] = {0};
     for (int i = 0; i < HP_FIELDS; i++) if (h->f[i].size) v[i] = field(&h->f[i], r, len);
     const hidpad_field_t *f = h->f;
-    int rx = HP_Z, ry = HP_RZ;                      // the right stick: Z, Rz, or Rx, Ry
-    if (f[HP_RX].size && f[HP_RY].size) { rx = HP_RX; ry = HP_RY; }
+    // the right stick: Z and Rz when it has both (Rx and Ry are the DualShock
+    // 4's and the DualSense's analog triggers then), else Rx and Ry
+    int rx = HP_Z, ry = HP_RZ;
+    if (!(f[HP_Z].size && f[HP_RZ].size) && f[HP_RX].size && f[HP_RY].size) { rx = HP_RX; ry = HP_RY; }
     p->lx = f[HP_X].size ? axis(&f[HP_X], v[HP_X]) : 0;
     p->ly = f[HP_Y].size ? flip(axis(&f[HP_Y], v[HP_Y])) : 0;     // HID: down is up the range
     p->rx = f[rx].size ? axis(&f[rx], v[rx]) : 0;
@@ -176,9 +178,10 @@ bool hidpad_report(hidpad_t *h, const uint8_t *r, uint16_t len) {
     }
     h->hat = -1;
     if (f[HP_HAT].size) {
+        // its range split in 8 from up, clockwise: 0-7 is eight ways, 0-3 four
+        // (up, right, down, left), 0-315 or 0-359 degrees; past it is centred
         int32_t d = v[HP_HAT] - f[HP_HAT].lmin, range = f[HP_HAT].lmax - f[HP_HAT].lmin;
-        if (range == 7 && d >= 0 && d <= 7) h->hat = (int8_t)d;
-        else if (range == 3 && d >= 0 && d <= 3) h->hat = (int8_t)(2 * d);     // four ways
+        if (range >= 3 && d >= 0 && d <= range) h->hat = (int8_t)(d * 8 / (range + 1));
     }
     static const uint8_t hat_dirs[8] = {
         1, 1 | 8, 8, 2 | 8, 2, 2 | 4, 4, 1 | 4};   // up 1, down 2, left 4, right 8
@@ -192,4 +195,40 @@ bool hidpad_report(hidpad_t *h, const uint8_t *r, uint16_t len) {
     p->buttons = b;
     h->raw_buttons = raw;
     return true;
+}
+
+// ---- pads known by their IDs ---------------------------------------------------------
+// Logitech's F310 in D mode (046D:C216, "Logitech Dual Action"): 99 bytes,
+// as its HID descriptor's wDescriptorLength says (linuxhw/LsUSB's lsusb
+// dumps). Its 8-byte report, no report ID: X, Y, Z, Rz, 8 bits each (the
+// left stick, the right); a hat, 4 bits, 0-7 from up, 8 centred; buttons 1-12
+// (1 X, 2 A, 3 B, 4 Y, 5 LB, 6 RB, 7 LT, 8 RT, 9 Back, 10 Start, 11 and 12 the
+// sticks' clicks); then 16 vendor bits. That layout is the one Adafruit's
+// guide reads the F310's reports with, and SDL's controller database maps
+// it so (12 buttons, 4 axes, a hat); Linux's hid-lg reads it with no fixup.
+static const uint8_t f310_d[99] = {
+    0x05, 0x01, 0x09, 0x04, 0xA1, 0x01, 0xA1, 0x02, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x35, 0x00, 0x46,
+    0xFF, 0x00, 0x75, 0x08, 0x95, 0x04, 0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35, 0x81, 0x02,
+    0x25, 0x07, 0x46, 0x3B, 0x01, 0x75, 0x04, 0x95, 0x01, 0x65, 0x14, 0x09, 0x39, 0x81, 0x42, 0x65,
+    0x00, 0x25, 0x01, 0x45, 0x01, 0x75, 0x01, 0x95, 0x0C, 0x05, 0x09, 0x19, 0x01, 0x29, 0x0C, 0x81,
+    0x02, 0x06, 0x00, 0xFF, 0x75, 0x01, 0x95, 0x10, 0x25, 0x01, 0x45, 0x01, 0x09, 0x01, 0x81, 0x02,
+    0xC0, 0xA1, 0x02, 0x26, 0xFF, 0x00, 0x46, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x07, 0x09, 0x02, 0x91,
+    0x02, 0xC0, 0xC0};
+
+const uint8_t *hidpad_known_desc(uint16_t vid, uint16_t pid, uint16_t *len) {
+    if (vid == 0x046D && pid == 0xC216) {
+        *len = sizeof f310_d;
+        return f310_d;
+    }
+    *len = 0;
+    return NULL;
+}
+
+uint16_t hidpad_crc(const uint8_t *d, uint16_t len) {
+    uint16_t c = 0xFFFF;
+    for (uint16_t i = 0; i < len; i++) {
+        c ^= (uint16_t)(d[i] << 8);
+        for (int k = 0; k < 8; k++) c = (uint16_t)(c & 0x8000 ? c << 1 ^ 0x1021 : c << 1);
+    }
+    return c;
 }

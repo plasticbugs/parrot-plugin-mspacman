@@ -26,6 +26,12 @@ extern "C" {
   #define CFG_TUH_HID_EPOUT_BUFSIZE 64
 #endif
 
+// cvcart: SET_IDLE's duration for an interface that isn't a boot keyboard's or mouse's, in 4 ms: 0 asks for a report
+// only on a change (TinyUSB's own), 8 for one every 32 ms at rest as well (hid_host.c, CONFG_SET_IDLE)
+#ifndef CFG_TUH_HID_IDLE_NONBOOT
+  #define CFG_TUH_HID_IDLE_NONBOOT 8
+#endif
+
 #ifndef CFG_TUH_HID_SET_PROTOCOL_ON_ENUM
   #define CFG_TUH_HID_SET_PROTOCOL_ON_ENUM 1
 #endif

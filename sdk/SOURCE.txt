@@ -2,3 +2,12 @@ commit a2c88a228326dab34a3ea0b905d4e25da64eaa6e
 date   2026-11-21T22:47:13-08:00
 about  Merge pacman-hub-loud (Pac-Man 0.1.5, the seventh fruit drawn once) into mspacman
 copied 2026-11-22 by tools/update-sdk.sh
+also, from elsewhere:
+  firmware/revc/sdk/cvpad.c, xinput.c, xinput.h, cvpad_xi.h, and in
+  cvpad.h, hidpad.c/.h, cvplugin.cmake (cvpad_use), README.md and tinyusb/
+      USB pads from the kit's main (031b13b): Xbox pads, HID pads such as
+      the Logitech F310 read from the start, every interrupt endpoint polled
+      on EPX in software (upstream TinyUSB befe85e0's RP2 host driver), a
+      pad replugged between two hub port reads found again. cvpad.c is the
+      kit's as it is: this copy's built to the same object as the kit's
+      f6be71f one (cvpad_use, without cvusb, which this SDK doesn't have)
