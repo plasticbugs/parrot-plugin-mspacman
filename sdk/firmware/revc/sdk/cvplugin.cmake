@@ -242,6 +242,10 @@ function(cvcart_plugin TARGET)
     endif()
     if (P_NEEDS)
         list(APPEND args --needs ${P_NEEDS})
+        # cvsd_need(), cvsd_need_bad(): only here, so a plugin with no
+        # NEEDS links as it did before them
+        target_sources(${TARGET} PRIVATE ${CVSDK_DIR}/cvneed.c)
+        target_include_directories(${TARGET} PRIVATE ${CVSDK_DIR})
         set(k 0)
         foreach(n ${P_NEEDS})              # the defaults, for the plugin's own look (an older menu)
             target_compile_definitions(${TARGET} PRIVATE "CVPLUGIN_NEED${k}=\"${n}\"")

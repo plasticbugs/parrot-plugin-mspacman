@@ -64,7 +64,8 @@ static inline void cvsd_launched_file(const cvl_t *b, fs_file_t *f) {
 // as the menu found it: its path, and the file as fsro has it (*f, for
 // fs_open(); f may be NULL). NULL from a menu before 1.11, or with no
 // launch block (the simulator, unless it's given one): look where the
-// plugin always has, its default path first.
+// plugin always has, its default path first. Both are in cvneed.c, which
+// cvcart_plugin() builds in for a plugin with NEEDS.
 const char *cvsd_need(int k, fs_file_t *f);
 // Need k's file was the wrong one (the game's ROMs aren't in it): before
 // going back to the menu, which then asks for another the next time the

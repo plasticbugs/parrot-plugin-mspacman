@@ -11,10 +11,11 @@ also, from elsewhere:
       pad replugged between two hub port reads found again. cvpad.c is the
       kit's as it is: this copy's built to the same object as the kit's
       f6be71f one (cvpad_use, without cvusb, which this SDK doesn't have)
-  firmware/revc/sdk/cvlaunch.h, cvsd.c/.h, cvplugin.cmake and
+  firmware/revc/sdk/cvlaunch.h, cvneed.c, cvsd.h, cvplugin.cmake and
   sdplayer/mkcvp.py
       NEEDS (firmware 1.11): the files a plugin needs to start, by their
       default paths in the header at 288 (mkcvp.py --needs), the needs
       block after the launch block (cvn_t at CVL_ADDR + 0x280) and
-      cvsd_need()/cvsd_need_bad(). From the cart's needs branch, not yet
-      on main
+      cvsd_need()/cvsd_need_bad() in cvneed.c (built in only for a plugin
+      with NEEDS, and for size). From the cart's needs branch, not yet on
+      main

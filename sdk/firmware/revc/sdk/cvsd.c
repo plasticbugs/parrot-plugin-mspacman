@@ -173,25 +173,3 @@ int cvsd_open_launched(fs_t *fs, const cvl_t *b, bool writable, fs_file_t *f) {
     if (writable) fs_set_writer(fs, cvsd_write);
     return fs_open(fs, f);
 }
-
-const char *cvsd_need(int k, fs_file_t *f) {
-    const cvn_t *n = cvn_of(CVL_BLOCK, CVN_BLOCK);
-    if (!n || k < 0 || k >= n->n) return NULL;
-    const char *path = cvn_path(n, k);
-    if (f) {
-        memset(f, 0, sizeof *f);
-        const char *slash = strrchr(path, '/');
-        strncpy(f->name, slash ? slash + 1 : path, sizeof f->name - 1);
-        f->size = n->file_size[k];
-        f->first_clus = n->file_clus[k];
-        f->contig = n->contig[k];
-    }
-    return path;
-}
-
-void cvsd_need_bad(int k) {
-    cvn_t *n = cvn_of(CVL_BLOCK, CVN_BLOCK);
-    if (!n || k < 0 || k >= n->n) return;
-    n->bad |= (uint8_t)(1u << k);
-    cvn_seal(n);
-}
