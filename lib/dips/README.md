@@ -4,8 +4,9 @@ An arcade board's DIP switches on a settings page of the plugin's own,
 and kept on the card. Keypad 3 (or a USB pad's Home button) opens the
 page in any arcade plugin that has it. The game stops, the screen shows
 the switches by MAME's names, the stick picks one and changes it, and
-fire or 3 goes back to the game. Keypad 0 puts back the factory's
-settings.
+fire or 3 goes back to the game. The page closes when the button is let
+go, so the game doesn't see the press (no jump or shot as it comes
+back). Keypad 0 puts back the factory's settings.
 
 The page is drawn in the cart's 8x8 font, never from the game's own test
 screens, which are often too small to read once the picture is scaled to
@@ -188,7 +189,7 @@ board starts. That's game by game; the table and the page are the same.
 
 `test.c` (`lib/test.sh`) checks the keys (`dips_keys()`, open on a press,
 not on a key held from the game, repeat, wrap, the factory's settings,
-closed with fire or the key), a MAME condition, the page's lines (32
+closed with fire or the key once they're let go), a MAME condition, the page's lines (32
 columns each, the cursor, the "starts again" and "not saved" lines), and
 the file (round trip, a bad check, another port count, a hidden bit kept
 from MAME's default). `lib/test.sh` also builds `dipscard.c` both ways and

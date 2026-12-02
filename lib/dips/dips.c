@@ -31,6 +31,13 @@ const char *dips_label(const dips_t *d, int s, const uint8_t *ports) {
     return NULL;
 }
 
+// two labels alike (a loop, not strcmp(): a plugin without newlib's would
+// take its 442 bytes for this)
+static bool same(const char *a, const char *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a == *b;
+}
+
 // switch s in edit to its next setting shown (dir 1) or the one before (-1).
 // Settings with the label it has now are passed over (MAME gives Dragon's
 // Lair's Difficulty three "Easy"s), so a press always shows a change.
@@ -47,7 +54,7 @@ static void turn(dips_t *d, int s, int dir) {
         // from where it is (or, with no setting shown, from the first)
         const int i = at < 0 ? (dir > 0 ? k - 1 : w->n - k) : ((at + dir * k) % w->n + w->n) % w->n;
         const dips_option_t *o = &d->g->opt[w->first + i];
-        if (!shown(o, d->edit) || (now && !strcmp(o->label, now))) continue;
+        if (!shown(o, d->edit) || (now && same(o->label, now))) continue;
         d->edit[w->port] = (uint8_t)((d->edit[w->port] & ~w->mask) | o->value);
         return;
     }
@@ -71,7 +78,11 @@ int dips_step(dips_t *d, unsigned keys) {
         memcpy(d->edit, d->port, sizeof d->edit);
         return DIPS_OPENED;
     }
-    if (pressed & (DIPS_KEY | DIPS_OK)) {
+    // fire, 3 or Home closes it when let go, so the game never sees the
+    // press (a fire button is a jump in most games)
+    if (d->closing || (pressed & (DIPS_KEY | DIPS_OK))) {
+        d->closing = (now & (DIPS_KEY | DIPS_OK)) != 0;
+        if (d->closing) return DIPS_PAGE;
         d->open = false;
         const size_t n = d->g->nports;
         if (!memcmp(d->edit, d->port, n)) return DIPS_SAME;

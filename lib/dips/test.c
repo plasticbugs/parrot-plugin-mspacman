@@ -151,12 +151,21 @@ int main(void) {
     tap(&d, DIPS_RIGHT);
     CHECK((d.edit[0] & 0xc0) == 0xc0);
 
-    // closed with fire: changed
-    CHECK(tap(&d, DIPS_OK) == DIPS_CHANGED && !d.open && d.port[0] == 0xd9);
+    // closed with fire: when it's let go, so the game doesn't see it (a jump)
+    CHECK(dips_step(&d, DIPS_OK) == DIPS_PAGE && d.open);
+    for (int i = 0; i < 30; i++) CHECK(dips_step(&d, DIPS_OK | DIPS_RIGHT) == DIPS_PAGE);   // held: still up, no turns
+    CHECK((d.edit[0] & 0xc0) == 0xc0 && d.port[0] == 0x99);
+    CHECK(dips_step(&d, DIPS_RIGHT) == DIPS_CHANGED && !d.open && d.port[0] == 0xd9);  // the stick may stay held
+    CHECK(dips_step(&d, DIPS_OK) == DIPS_GAME && !d.open);                               // fire again: the game's
+    CHECK(dips_step(&d, 0) == DIPS_GAME);
     CHECK(dips_port(&d, 0, 0x00) == 0xd8);           // (bits 0-2, Coin B, aren't in this table)
-    // opened and closed with the key, nothing changed
+    // opened and closed with the key, nothing changed: closed when the key
+    // and fire, pressed with it, are both let go
     CHECK(tap(&d, DIPS_KEY) == DIPS_OPENED);
-    CHECK(tap(&d, DIPS_KEY) == DIPS_SAME);
+    CHECK(dips_step(&d, DIPS_KEY) == DIPS_PAGE);
+    CHECK(dips_step(&d, DIPS_KEY | DIPS_OK) == DIPS_PAGE);
+    CHECK(dips_step(&d, DIPS_OK) == DIPS_PAGE && d.open);
+    CHECK(dips_step(&d, 0) == DIPS_SAME && !d.open);
 
     // the file: round trip, a bad check, another game's port count, hidden bits kept
     uint8_t f[DIPS_FILE];

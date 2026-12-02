@@ -80,8 +80,8 @@ typedef struct {
 // what dips_step() is given, once a list: held, 1 = down
 enum {
     DIPS_UP = 1, DIPS_DOWN = 2, DIPS_LEFT = 4, DIPS_RIGHT = 8,   // the stick, a pad's d-pad or stick
-    DIPS_OK = 16,                       // a fire button, a pad's face button: closes the page
-    DIPS_KEY = 32,                      // keypad 3, a pad's Home: opens and closes the page
+    DIPS_OK = 16,                       // a fire button, a pad's face button: closes the page (when let go)
+    DIPS_KEY = 32,                      // keypad 3, a pad's Home: opens the page, and closes it (when let go)
     DIPS_ZERO = 64,                     // keypad 0: MAME's defaults (the factory's)
 };
 
@@ -92,6 +92,8 @@ enum {
     DIPS_PAGE,                          // the page is up (draw it when dirty)
     DIPS_SAME,                          // the page has just closed with nothing changed: the game carries on
     DIPS_CHANGED,                       // just closed, changed: save, set the ports, restart (or carry on, DIPS_LIVE)
+    // (it closes when fire, 3 and Home are all let go, so the game's first
+    // list after it sees none of them: no jump or shot from the closing press)
 };
 
 typedef struct {
@@ -104,6 +106,7 @@ typedef struct {
     bool loaded;                        // dips_load() found a good file
     bool kept;                          // a change can be kept on the card (else the page says it isn't)
     bool saved;                         // dips_frame(): the last change was written
+    bool closing;                       // fire, 3 or Home pressed to close: closes when they're let go
     uint8_t held;                       // last list's keys
     uint8_t rep;                        // lists a direction has been held
 } dips_t;
