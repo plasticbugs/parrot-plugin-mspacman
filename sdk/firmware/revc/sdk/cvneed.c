@@ -11,6 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+// (no strrchr or strncpy here, nor memchr or strlen in cvlaunch.h's checks:
+// newlib's pull in over 300 bytes a plugin may not otherwise have)
 
 #if defined(__GNUC__) && !defined(__clang__)
 #define CVNEED_SMALL __attribute__((noinline, optimize("Os")))
@@ -44,8 +46,10 @@ CVNEED_SMALL const char *cvsd_need(int k, fs_file_t *f) {
     const char *path = cvn_path(n, k);
     if (f) {
         memset(f, 0, sizeof *f);
-        const char *slash = strrchr(path, '/');
-        strncpy(f->name, slash ? slash + 1 : path, sizeof f->name - 1);
+        const char *name = path;           // the path's last part
+        for (const char *s = path; *s; s++)
+            if (*s == '/') name = s + 1;
+        for (size_t i = 0; name[i] && i < sizeof f->name - 1; i++) f->name[i] = name[i];
         f->size = n->file_size[k];
         f->first_clus = n->file_clus[k];
         f->contig = n->contig[k];

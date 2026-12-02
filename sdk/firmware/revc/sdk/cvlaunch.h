@@ -120,7 +120,8 @@ static inline void cvn_seal(cvn_t *n) {
 static inline const char *cvn_path(const cvn_t *n, int k) {
     const char *s = n->paths;
     if (k < 0 || k >= n->n) return "";
-    while (k--) s += strlen(s) + 1;
+    while (k--)
+        while (*s++) ;
     return s;
 }
 
@@ -129,14 +130,10 @@ static inline cvn_t *cvn_of(const cvl_t *b, cvn_t *n) {
     if (!cvl_ok(b) || n->magic != CVN_MAGIC || n->size != sizeof *n || n->seq != b->seq || n->n > CVN_NEEDS ||
         n->crc != CVL_CRC(n, offsetof(cvn_t, crc)))
         return NULL;
-    size_t at = 0;                         // its n paths, each ending inside the bytes
-    for (int k = 0; k < n->n; k++) {
-        const char *z = (const char *)memchr(n->paths + at, 0, CVN_PATHS - at);
-        if (!z) return NULL;
-        at = (size_t)(z - n->paths) + 1;
-        if (at >= CVN_PATHS && k + 1 < n->n) return NULL;
-    }
-    return n;
+    int left = n->n;                       // its n paths, each ending inside the bytes
+    for (size_t at = 0; left && at < CVN_PATHS; at++)
+        if (!n->paths[at]) left--;
+    return left ? NULL : n;
 }
 
 // a plugin, going back: the block it was launched with, now a return, with a
