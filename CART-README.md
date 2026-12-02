@@ -10,6 +10,8 @@ This plugin plays Midway's 1981 Ms. Pac-Man arcade game on the ColecoVision. It 
 
 The files can have any names, because the plugin knows each ROM by its size and contents. If a ROM is missing, the screen names it. If a file has a ROM's name but other contents, the screen says that file is wrong.
 
+The settings (keypad 3) are kept in `mspacman.dip` next to the set. Cart firmware 1.14 and later makes that file. With older firmware, a change lasts until you go back to the menu.
+
 ## Controls
 
 On the ColecoVision controller:
@@ -18,6 +20,7 @@ On the ColecoVision controller:
 - Keypad * or # adds a coin.
 - Keypad 1 starts a one-player game, and so does either fire button.
 - Keypad 2 starts a two-player game.
+- Keypad 3 (or a USB pad's Home button): the game's settings, its DIP switches. The stick picks one and changes it, fire or 3 goes back, and 0 puts back the factory's settings. A change starts the game again.
 - Press RESET on the console to go back to the menu, or hold both fire buttons and \* for 2 seconds (Select and Start on a USB pad).
 
 On a USB pad, through a powered hub:

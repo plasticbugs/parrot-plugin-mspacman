@@ -19,3 +19,10 @@ also, from elsewhere:
       cvsd_need()/cvsd_need_bad() in cvneed.c (built in only for a plugin
       with NEEDS, and for size). From the cart's needs branch, not yet on
       main
+  sdplayer/mkcvp.py, firmware/revc/sdk/cvplugin.cmake
+      USES dips (firmware 1.14): flag 16 (0x10) in the header at 260
+      (plugins.h's CVP_F_DIPS), for an arcade plugin with a settings page
+      (lib/dips): the menu makes <first need's name>.dip, 16 zero bytes,
+      beside that file before it starts the plugin. mkcvp.py refuses it
+      without --needs. The kit's own: put it in the cart's repository
+      before the next tools/update-sdk.sh

@@ -23,10 +23,18 @@
 // 1981): the same board with the aux board's ROMs, MAME's "mspacman" set,
 // from NEEDS /ARCADE/mspacman.zip, or /MSPACMAN or /MSPACMAN.ZIP.
 //
-// Controls (../pmpad.h): the joystick or a USB pad's d-pad or left stick,
-// as the arcade's 4-way stick in MAME; keypad 1 or - is a coin, keypad 2,
-// +, a fire button or a pad's bottom or right face button one player,
-// keypad 3 two players.
+// Controls (pmpad.h): the joystick or a USB pad's d-pad or left stick, as
+// the arcade's 4-way stick in MAME; keypad * or # or a pad's - is a coin;
+// keypad 1, a fire button, + or a pad's bottom or right face button one
+// player; keypad 2 two players.
+//
+// Keypad 3 (or a USB pad's Home) opens the settings page: the board's DIP
+// switches by MAME's names (lib/dips, mspacman_dips.h or pacman_dips.h),
+// kept in mspacman.dip or pacman.dip next to the set. The game reads them
+// at power on, so a change starts it again. Built with DIPS_NO_CREATE
+// (RAM): the plugin writes into the file the menu makes (firmware 1.14),
+// and under an older menu the page says the change isn't saved and it
+// lasts until the plugin ends.
 #include <stdio.h>
 #include <string.h>
 
@@ -40,6 +48,14 @@
 #include "vdp.h"
 #include "gbkernel.h"
 #include "handoff.h"
+#include "dips/dipscard.h"
+#if PM_MS
+#include "mspacman_dips.h"
+#define GAME_DIPS   mspacman_dips
+#else
+#include "pacman_dips.h"
+#define GAME_DIPS   pacman_dips
+#endif
 #include "pmcard.h"
 #include "pmcv.h"
 #include "pmpad.h"
@@ -53,11 +69,13 @@
 #define TAG         "MS"
 #define TITLE       "MS PAC-MAN"    // (as the game writes it; 240 pixels wide at 3x)
 #define SET         "MSPACMAN"
+#define HOME        "/MSPACMAN"     // (an older menu's place for the set: the settings' folder then)
 #else
 #define GAME        "Pac-Man"       // in the menu's notes
 #define TAG         "PM"
 #define TITLE       "PAC-MAN"
 #define SET         "PACMAN"
+#define HOME        "/PACMAN"
 #endif
 
 static pmcv_t enc;
@@ -70,9 +88,14 @@ static bool list_pending;                   // built, not published yet
 static uint32_t seen_frames;
 static fs_t fs;
 static uint8_t *scratch;                    // pmcv's room before the game: a message's canvas, the card's reads
-static size_t scratch_n;
+static size_t scratch_n;                    // (and the settings page's canvas, while it's up)
+static dips_t dips;                         // the settings page and the board's switches
+static char folder[FS_LNAME];               // the set's folder: <set>.dip goes there
 
 #define CANVAS      (*(canvas_t *)(void *)scratch)
+// a sector for <set>.dip: the room's last 512 bytes, past a canvas (pmcv.c's room is 52K)
+#define SECTOR      (scratch + scratch_n - 512)
+_Static_assert(sizeof(canvas_t) + 512 <= 52 * 1024, "a canvas and a sector fit pmcv's room");
 
 // ---- the console ---------------------------------------------------------------------
 static void tasks(void) {
@@ -146,26 +169,95 @@ static void card_tick(void) {
 // ---- the game ------------------------------------------------------------------------
 static uint32_t published, frames_at_start, us_max, pics_at_note;
 
-// one list: the controls, the board for the list's time, the list made,
-// then handed over as soon as core 1 takes it
-static void game_list(void) {
-    uint32_t t0 = time_us_32();
+// one list's controls: the console's controller and USB pad 1
+typedef struct {
     uint8_t joy, fire, key;
-    cvf_input(&joy, &fire, &key);
+    uint32_t dirs, buttons;
+} controls_t;
+
+static void controls(controls_t *c) {
+    cvf_input(&c->joy, &c->fire, &c->key);
     gamepad_t g;
-    uint32_t dirs = 0, buttons = 0;
+    c->dirs = c->buttons = 0;
     if (cvpad_get(0, &g)) {
-        dirs = cvpad_dirs(&g);
-        buttons = g.buttons;
+        c->dirs = cvpad_dirs(&g);
+        c->buttons = g.buttons;
     }
-    pmpad_frame(&pad, joy, fire, key, dirs, buttons, &pm_in.in0, &pm_in.in1);
-    list_len = pmrun_list(&run, list);
-    uint32_t us = time_us_32() - t0;
-    if (us > us_max) us_max = us;
+}
+
+// the settings page's keys (lib/dips): keypad 3 or a pad's Home opens and
+// closes it, the stick picks and changes, fire closes it, 0 is the factory's
+static unsigned page_keys(const controls_t *c) {
+    const unsigned d = pmpad_joy_dirs(c->joy) | pmpad_gp_dirs(c->dirs);
+    const bool fire = (c->fire & 3) != 3 || (c->buttons & (GP_SOUTH | GP_EAST | GP_WEST | GP_NORTH));
+    const int k = c->key == PMKEY_3 ? 3 : c->key == PMKEY_0 ? 0 : -1;
+    return dips_keys(d & PMDIR_UP, d & PMDIR_DOWN, d & PMDIR_LEFT, d & PMDIR_RIGHT, fire, k, -1, c->buttons & GP_HOME);
+}
+
+// the list in list[] handed over as soon as core 1 takes it
+static void hand_over(void) {
     while (!cvf_publish(list, list_len)) tasks();
     published++;
     tasks();
 }
+
+// one list: the board for the list's time with these controls, the list
+// made, then handed over
+static void game_list(const controls_t *c) {
+    uint32_t t0 = time_us_32();
+    pmpad_frame(&pad, c->joy, c->fire, c->key, c->dirs, c->buttons, &pm_in.in0, &pm_in.in1);
+    list_len = pmrun_list(&run, list);
+    uint32_t us = time_us_32() - t0;
+    if (us > us_max) us_max = us;
+    hand_over();
+}
+
+// ---- the settings page (lib/dips's dips_frame()) -----------------------------------------
+// The board stops while it's up (its time is counted in lists, so it just
+// waits); the lists are plain ones, the page drawn on a canvas in pmcv's
+// room, and silence.
+static void page_text(void *ctx, int col, int row, const char *s, uint8_t colour) {
+    (void)ctx;
+    canvas_fill(&CANVAS, col * 8, row * 8, (int)strlen(s) * 8, 8, C_BLACK);
+    canvas_text(&CANVAS, col * 8, row * 8, s, colour, 1);
+}
+
+static void page_open(void *ctx) {
+    (void)ctx;
+    scratch = pmcv_scratch(&scratch_n);     // (and so the game's next picture is drawn whole)
+    canvas_init(&CANVAS);
+}
+
+static void page_list(void *ctx) {
+    (void)ctx;
+    if (dips.dirty) {
+        dips_draw(&dips, page_text, NULL);
+        pmcv_canvas(&enc, &CANVAS.px[0][0]);
+    }
+    pmcv_sound(&enc, NULL, 0);
+    list_len = pmcv_tv_frame(&enc, list);
+    hand_over();
+}
+
+// the page closed: nothing changed, and the game carries on, its picture
+// drawn whole again (page_open's pmcv_scratch()); or the switches changed
+// (written into <set>.dip already, if it's there) and the board starts
+// again at power on with them. The lists the console runs again are
+// counted from here.
+static void page_back(void *ctx, bool changed) {
+    (void)ctx;
+    if (changed) {
+        if (!dips.saved) cvf_note(GAME ": settings not saved");
+        pm_in.dsw1 = dips_port(&dips, 0, pm_in.dsw1);
+        pm_init(&roms);                     // (the ROMs are in their store, untouched)
+        pmrun_start(&run, &enc);
+        pics_at_note = 0;
+    }
+    frames_at_start = cvf_frames();
+    published = 0;
+}
+
+static const dips_calls_t page_calls = {page_open, page_list, page_back};
 
 // the menu's bottom line, should RESET come: pictures a second, lists the
 // console ran again for want of a new one (since the start), the slowest
@@ -201,6 +293,7 @@ int main(void) {
 
     if (!cvsd_card_in() || !cvsd_init()) fail(cvsd_card_in() ? "THE CARD DIDN'T ANSWER" : "NO CARD IN THE SLOT", NULL, NULL, GAME ": no card");
     if (fs_mount(&fs, cvsd_read) != FS_OK) fail("NO FAT OR EXFAT ON THE CARD", NULL, NULL, GAME ": the card didn't mount");
+    fs_set_writer(&fs, cvsd_write);         // (the settings page writes <set>.dip)
     cvd_stage(2);
     watchdog_enable(WATCHDOG_MS, true);
     fs_file_t need;
@@ -237,6 +330,9 @@ int main(void) {
         fail("PUT MAME'S " SET ".ZIP", "IN /ARCADE ON THE CARD", l2, note);
     }
     pmroms_roms(&roms);
+    dips_init(&dips, &GAME_DIPS);           // the switches: MAME's, or <set>.dip's
+    const char *where = dips_folder(&fs, HOME, folder);
+    if (dips_load(&dips, &fs, where, SECTOR)) pm_in.dsw1 = dips_port(&dips, 0, pm_in.dsw1);
     pm_audio_rate_q8(PMCV_RATE_Q8);
     pm_init(&roms);
     pmrun_start(&run, &enc);
@@ -246,7 +342,9 @@ int main(void) {
     while (list_pending) tasks(), publish();          // the last message's list out first
     frames_at_start = cvf_frames();
     for (;;) {
-        game_list();
+        controls_t c;
+        controls(&c);
+        if (dips_frame(&dips, page_keys(&c), &fs, where, SECTOR, &page_calls, NULL)) game_list(&c);
         update_note();
     }
 }

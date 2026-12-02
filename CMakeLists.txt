@@ -47,14 +47,20 @@ set_source_files_properties(${S}/pmcard.c ${S}/pmroms.c ${CMAKE_CURRENT_LIST_DIR
                             "-Wall;-Wno-unused-function;-fstack-usage;-Os")
 set_source_files_properties(${PARROTCART_SDK}/sdplayer/fsro.c PROPERTIES COMPILE_OPTIONS "-Os")
 
-add_executable(mspacman ${OURS} ${PARROTCART_SDK}/midihello/vdp.c)
+# the settings page (keypad 3): the board's DIP switches, kept in mspacman.dip
+# beside the set (lib/dips, the kit's). DIPS_NO_CREATE: the menu (firmware
+# 1.14) makes the file, which leaves fsro's fs_create() out (7.7K of RAM)
+set(DIPS ${CMAKE_CURRENT_LIST_DIR}/lib/dips/dips.c ${CMAKE_CURRENT_LIST_DIR}/lib/dips/dipscard.c)
+set_source_files_properties(${DIPS} PROPERTIES COMPILE_OPTIONS "-Wall;-fstack-usage")
+
+add_executable(mspacman ${OURS} ${DIPS} ${PARROTCART_SDK}/midihello/vdp.c)
 target_include_directories(mspacman PRIVATE ${S} ${PARROTCART_SDK}/midihello
-                           ${PARROTCART_SDK}/sdk)
+                           ${PARROTCART_SDK}/sdk ${CMAKE_CURRENT_LIST_DIR}/lib)
 # the sound's bins: a few lists' worth is plenty
 # core 0's stack: all of scratch Y (4K; the picture goes 2K deep, test/armcount.sh);
 # core 1's as before (scratch X also holds its bus loop)
 target_compile_definitions(mspacman PRIVATE PICO_PRINTF_SUPPORT_FLOAT=0 PICO_PRINTF_SUPPORT_EXPONENTIAL=0 PM_NBIN=512
-    PICO_STACK_SIZE=0x1000 PICO_CORE1_STACK_SIZE=0x800)
+    PICO_STACK_SIZE=0x1000 PICO_CORE1_STACK_SIZE=0x800 DIPS_NO_CREATE)
 cvframes_use(mspacman)
 cvframes_serve2(mspacman)   # core 1's bus loop acts on two samples of the pins that agree (sdk/cvfserve.S)
 cvsd_use(mspacman)
@@ -70,5 +76,5 @@ set_property(SOURCE ${usb_os} APPEND PROPERTY COMPILE_OPTIONS -Os)
 pico_enable_stdio_usb(mspacman 0)
 pico_enable_stdio_uart(mspacman 0)
 target_compile_definitions(mspacman PRIVATE PM_MS=1)
-cvcart_plugin(mspacman ID parrotcart.mspacman NAME "Ms. Pac-Man" VERSION 0.1.7 BY "Parrot Cart"
-              NEEDS /ARCADE/mspacman.zip USES usb-host ICON src/pacman/mspacman_icon.txt FILE MSPACMAN.CVP README CART-README.md)
+cvcart_plugin(mspacman ID parrotcart.mspacman NAME "Ms. Pac-Man" VERSION 0.1.8 BY "Parrot Cart"
+              NEEDS /ARCADE/mspacman.zip USES usb-host dips ICON src/pacman/mspacman_icon.txt FILE MSPACMAN.CVP README CART-README.md)

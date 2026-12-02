@@ -35,6 +35,11 @@ authors).
 - `RELEASE_NOTES.md`: the notes for the next release.
 - `tools/ci/`: the CI's setup script, and `cvpinfo.py`, which reads a .CVP's
   header.
+- `lib/dips/`: the starter kit's settings page for the board's DIP switches
+  (keypad 3), as the kit has it. `src/pacman/mspacman_dips.h` is made by
+  `tools/mkdips.py` (the command is in its first lines).
+- `test/run.sh`: the plugin on a Mac, on the starter kit's models of the
+  console and the card (its first lines say what it needs).
 
 ## Build
 

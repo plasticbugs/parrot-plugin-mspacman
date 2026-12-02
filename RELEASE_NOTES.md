@@ -1,3 +1,7 @@
+0.1.8-dips (a test build, not a release):
+
+- Keypad 3, or a USB pad's Home button, opens the game's settings: lives, bonus life, difficulty and the price of a game, as the arcade's DIP switches. They're kept in `mspacman.dip` next to the set, which cart firmware 1.14 makes. With older firmware a change lasts until you go back to the menu. A change starts the game again.
+
 Changes since 0.1.4:
 
 - Your MAME set can go anywhere on the card now. With cart firmware 1.11 or later, the cart looks for `/ARCADE/mspacman.zip`, and if it isn't there it asks you to pick the set once and remembers where it is. With older firmware it looks only in `/ARCADE`, `/MSPACMAN` and `/MSPACMAN.ZIP`.

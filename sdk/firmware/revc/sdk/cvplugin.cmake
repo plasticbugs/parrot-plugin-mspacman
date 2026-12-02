@@ -41,6 +41,10 @@
 # path from cvsd_need(k, &file) (cvsd.h), NULL from an older menu; the
 # default paths are CVPLUGIN_NEED0... for it to look at then.
 #
+# USES dips: an arcade plugin with a settings page (lib/dips), whose
+# settings file the menu makes beside the first NEEDS file (firmware 1.14
+# and later).
+#
 # README: the plugin's README, which its details page on the cart shows a
 # page at a time. Write ordinary Markdown: cvreadme.py turns it into the
 # cart's text (30 columns, ASCII) when the plugin is built, and
