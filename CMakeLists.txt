@@ -1,7 +1,7 @@
 # mspacman (MSPACMAN.CVP): Ms. Pac-Man (Midway's, 1981) on the
 # ColecoVision. The cart runs the Pac-Man board with the aux board's ROMs
 # (src/pacman/pm.c built with PM_MS=1, from MAME 0.288) from the user's
-# ROMs on the card (/MSPACMAN), and pmcv sends the picture and the sound to
+# ROMs on the card (NEEDS /ARCADE/mspacman.zip), and pmcv sends the picture and the sound to
 # the console as the Game Boy kernel's lists. RESET goes back to the menu.
 #
 #   cmake -B build -G Ninja -DPICO_SDK_PATH=$HOME/pico-sdk
@@ -70,5 +70,5 @@ set_property(SOURCE ${usb_os} APPEND PROPERTY COMPILE_OPTIONS -Os)
 pico_enable_stdio_usb(mspacman 0)
 pico_enable_stdio_uart(mspacman 0)
 target_compile_definitions(mspacman PRIVATE PM_MS=1)
-cvcart_plugin(mspacman ID parrotcart.mspacman NAME "Ms. Pac-Man" VERSION 0.1.6 BY "Parrot Cart"
-              HOME /MSPACMAN USES usb-host ICON src/pacman/mspacman_icon.txt FILE MSPACMAN.CVP README CART-README.md)
+cvcart_plugin(mspacman ID parrotcart.mspacman NAME "Ms. Pac-Man" VERSION 0.1.7 BY "Parrot Cart"
+              NEEDS /ARCADE/mspacman.zip USES usb-host ICON src/pacman/mspacman_icon.txt FILE MSPACMAN.CVP README CART-README.md)

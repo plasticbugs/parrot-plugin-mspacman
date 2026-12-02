@@ -14,12 +14,14 @@
 // the console wants it makes the console run the last one again (its sound
 // once more) and puts the game a list behind. The note counts those.
 //
-// The ROMs (MAME's "pacman" set) are read from the card's /PACMAN folder,
-// loose or zipped, or from /PACMAN.ZIP, each known by its size and CRC-32.
+// The ROMs (MAME's "pacman" set) are read from the file the menu found for
+// the plugin's need (NEEDS /ARCADE/pacman.zip, firmware 1.11) and the rest
+// of its folder, or under an older menu from /ARCADE, the card's /PACMAN
+// folder or /PACMAN.ZIP, loose or zipped, each known by its size and CRC-32.
 //
 // Built with PM_MS=1 (the mspacman target) it is Ms. Pac-Man (Midway's,
 // 1981): the same board with the aux board's ROMs, MAME's "mspacman" set,
-// from /MSPACMAN or /MSPACMAN.ZIP.
+// from NEEDS /ARCADE/mspacman.zip, or /MSPACMAN or /MSPACMAN.ZIP.
 //
 // Controls (../pmpad.h): the joystick or a USB pad's d-pad or left stick,
 // as the arcade's 4-way stick in MAME; keypad 1 or - is a coin, keypad 2,
@@ -194,14 +196,16 @@ int main(void) {
     cvpad_init();
     pmcv_init(&enc);
     scratch = pmcv_scratch(&scratch_n);
-    message("LOOKING FOR THE ROMS", "IN " PMCARD_HOME " ON THE CARD", NULL, NULL);
+    message("LOOKING FOR THE ROMS", "ON THE CARD", NULL, NULL);
     serve_for(OPEN_US);
 
     if (!cvsd_card_in() || !cvsd_init()) fail(cvsd_card_in() ? "THE CARD DIDN'T ANSWER" : "NO CARD IN THE SLOT", NULL, NULL, GAME ": no card");
     if (fs_mount(&fs, cvsd_read) != FS_OK) fail("NO FAT OR EXFAT ON THE CARD", NULL, NULL, GAME ": the card didn't mount");
     cvd_stage(2);
     watchdog_enable(WATCHDOG_MS, true);
-    uint32_t found = pmcard_load_roms(&fs, scratch, (uint32_t)scratch_n, card_tick);
+    fs_file_t need;
+    const char *need_path = cvsd_need(0, &need);    // where the menu found the set (NULL: an older menu)
+    uint32_t found = pmcard_load_need(&fs, need_path, &need, CVPLUGIN_NEED0, scratch, (uint32_t)scratch_n, card_tick);
     cvd_stage(3);
     if (found != PMROMS_ALL) {
         int missing = 0;
@@ -226,7 +230,11 @@ int main(void) {
 #if PM_MS
         if (wrong) snprintf(note, sizeof note, GAME ": %.12s is wrong", bad);
 #endif
-        fail("PUT MAME'S " SET " ROMS, OR", SET ".ZIP, IN " PMCARD_HOME, l2, note);
+        if (need_path) {                // the set the menu gave: it asks for another next time
+            cvsd_need_bad(0);
+            fail("THAT ISN'T " TITLE "'S SET", "PICK IT AGAIN NEXT TIME", l2, note);
+        }
+        fail("PUT MAME'S " SET ".ZIP", "IN /ARCADE ON THE CARD", l2, note);
     }
     pmroms_roms(&roms);
     pm_audio_rate_q8(PMCV_RATE_Q8);

@@ -119,18 +119,59 @@ static void take(fs_t *fs, const fs_file_t *f, uint8_t *buf, uint32_t max, void 
     take_zip(fs, n, buf, max, tick, found);
 }
 
+static fs_dir_t dir;                    // (too big for the stack)
+
+// every file in the folder home but the one whose first cluster is skip (0: none)
 // (each file as the listing comes to it: a listing keeps its place through
 // a file's reads, fsro.h; fs_dir_next gives 1 for each entry)
-uint32_t pmcard_load_roms(fs_t *fs, uint8_t *buf, uint32_t max, void (*tick)(void)) {
-    static fs_dir_t dir;                // (too big for the stack)
-    uint32_t found = 0;
+static uint32_t take_folder(fs_t *fs, const char *home, uint32_t skip, uint8_t *buf, uint32_t max, void (*tick)(void),
+                            uint32_t found) {
     fs_file_t e;
+    if (found != PMROMS_ALL && fs_dir_open_path(fs, &dir, home) == FS_OK)
+        while (found != PMROMS_ALL && fs_dir_next(fs, &dir, &e) == 1)
+            if (!skip || e.first_clus != skip) take(fs, &e, buf, max, tick, &found);
+    return found;
+}
+
+uint32_t pmcard_load_roms(fs_t *fs, uint8_t *buf, uint32_t max, void (*tick)(void)) {
 #if PM_MS
     pmcard_wrong = 0;
 #endif
-    if (fs_dir_open_path(fs, &dir, PMCARD_HOME) == FS_OK)
-        while (found != PMROMS_ALL && fs_dir_next(fs, &dir, &e) == 1) take(fs, &e, buf, max, tick, &found);
+    uint32_t found = take_folder(fs, PMCARD_HOME, 0, buf, max, tick, 0);
+    fs_file_t e;
     if (found != PMROMS_ALL && fs_find(fs, PMCARD_ZIP, &e) == FS_OK) take(fs, &e, buf, max, tick, &found);
+#if PM_MS
+    pmcard_wrong &= ~found;
+#endif
+    return found;
+}
+
+// path's file f, then the rest of its folder
+static uint32_t take_here(fs_t *fs, const char *path, const fs_file_t *f, uint8_t *buf, uint32_t max,
+                          void (*tick)(void), uint32_t found) {
+    static char folder[256];
+    take(fs, f, buf, max, tick, &found);
+    const char *slash = strrchr(path, '/');
+    size_t len = slash ? (size_t)(slash - path) : sizeof folder;
+    if (len >= sizeof folder) return found;
+    memcpy(folder, path, len);
+    folder[len] = 0;
+    return take_folder(fs, len ? folder : "/", f->first_clus, buf, max, tick, found);
+}
+
+uint32_t pmcard_load_need(fs_t *fs, const char *path, const fs_file_t *f, const char *dflt, uint8_t *buf, uint32_t max,
+                          void (*tick)(void)) {
+#if PM_MS
+    pmcard_wrong = 0;
+#endif
+    uint32_t found = 0;
+    fs_file_t e;
+    if (path) found = take_here(fs, path, f, buf, max, tick, found);
+    else {
+        if (dflt && fs_find(fs, dflt, &e) == FS_OK && !e.is_dir) found = take_here(fs, dflt, &e, buf, max, tick, found);
+        found = take_folder(fs, PMCARD_HOME, 0, buf, max, tick, found);
+        if (found != PMROMS_ALL && fs_find(fs, PMCARD_ZIP, &e) == FS_OK) take(fs, &e, buf, max, tick, &found);
+    }
 #if PM_MS
     pmcard_wrong &= ~found;
 #endif

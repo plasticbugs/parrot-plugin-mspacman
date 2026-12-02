@@ -5,7 +5,7 @@ This plugin plays Midway's 1981 Ms. Pac-Man arcade game on the ColecoVision. It 
 ## Setup
 
 1. Copy `MSPACMAN.CVP` into the `/PLUGINS` folder on the card.
-2. Make a folder named `/MSPACMAN` and put MAME's `mspacman.zip` in it as it is, or the files from it loose. You can also put the zip in the card's top folder as `/MSPACMAN.ZIP`.
+2. Put MAME's `mspacman.zip` anywhere on the card, as it is, or the files from it loose. The cart looks for `/ARCADE/mspacman.zip` first. If it isn't there, the cart asks you to pick it the first time and remembers where it is. For loose files, pick any one of them. Cart firmware older than 1.11 looks only in `/ARCADE`, `/MSPACMAN` and `/MSPACMAN.ZIP`.
 3. Start Ms. Pac-Man from the Plugins page in the menu.
 
 The files can have any names, because the plugin knows each ROM by its size and contents. If a ROM is missing, the screen names it. If a file has a ROM's name but other contents, the screen says that file is wrong.
