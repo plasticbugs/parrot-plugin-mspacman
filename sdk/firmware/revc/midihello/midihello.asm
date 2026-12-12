@@ -22,6 +22,15 @@
 ;     the LIST_SEQ it found at start, which it never runs: the cart may have
 ;     written that list for a screen this start doesn't have).
 ;
+; Everything it reads is in its own 8K, $8000-$9FFF: the code, then the
+; mailbox at $8F00, the reports at $8F80 and the list at $9000-$9FFF (4K).
+; So the console's cartridge select stays /8000 all the time. With the
+; mailbox at $FF00 and the lists at $A000 up, every poll and every list byte
+; switched it to /E000 or /A000 and back, and without the Super Game Module
+; that switching gives stray lines and screen glitches (as the frame
+; kernel's lists at $C000 did). A whole screen is about 12.6K: the cart
+; sends it as several lists (cvscreen.h).
+;
 ; At start it clears VRAM, sets the names and turns sprites off, which is
 ; the state vdp_init() describes; the cart sends the whole screen on HELLO.
 ;
@@ -44,18 +53,18 @@ LIST_DONE       EQU     0x7004          ; LIST_SEQ last run
 LIST_RUN        EQU     0x7005          ; LIST_SEQ being run
 HELLO           EQU     0x7006          ; nonzero until a list has run
 
-SND_SEQ         EQU     0xFF00
-SND             EQU     0xFF01
+SND_SEQ         EQU     0x8F00          ; the mailbox, $8F00-$8F7F (mailbox.h)
+SND             EQU     0x8F01
 SND_LEN         EQU     10
-NSEQ            EQU     0xFF0B
-NCTL            EQU     0xFF0C
-LIST_SEQ        EQU     0xFF10
-LIST_FULL       EQU     0xFF11          ; nonzero: that list is a whole screen
-LIST            EQU     0xA000
-REPORT_ACK      EQU     0xFF80          ; | LIST_DONE & 31
-REPORT_HELLO    EQU     0xFFA0          ; | LIST_DONE & 31
-JOY_REPORT      EQU     0xFFC0          ; | lines | fire << 4
-KEY_REPORT      EQU     0xFFE0
+NSEQ            EQU     0x8F0B
+NCTL            EQU     0x8F0C
+LIST_SEQ        EQU     0x8F10
+LIST_FULL       EQU     0x8F11          ; nonzero: that list is a whole screen
+LIST            EQU     0x9000          ; to $9FFF
+REPORT_ACK      EQU     0x8F80          ; | LIST_DONE & 31
+REPORT_HELLO    EQU     0x8FA0          ; | LIST_DONE & 31
+JOY_REPORT      EQU     0x8FC0          ; | lines | fire << 4
+KEY_REPORT      EQU     0x8FE0
 LIST_END        EQU     0xFF
 
                 ORG     0x8000
@@ -269,5 +278,5 @@ regs:           DB      0x02                    ; 0: Graphics II
                 DB      0x01                    ; 7: black backdrop
 silence:        DB      0x9F,0xBF,0xDF,0xFF     ; all four PSG channels off
 
-                ASSERT  $ <= LIST
+                ASSERT  $ <= SND_SEQ             ; (the kernel below its mailbox)
                 SAVEBIN "mhkernel.bin",0x8000,0x8000

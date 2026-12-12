@@ -11,10 +11,18 @@
 #include "hardware/sync.h"
 #include "hardware/watchdog.h"
 
+#include "cvclock.h"
 #include "cvhome.h"
 #include "cvlaunch.h"
 #include "../sdplayer/htrace.h"
 #include "../midihello/mailbox.h"
+#include "cvscreen.h"                       // (and vdp.h: LIST_END)
+
+// the quiet layout: all the kernel reads in its own 8K ($8000-$9FFF), the
+// reports a window of 128 that core 1 tells by A7-A14
+_Static_assert(MB_BASE >= 0x8000 && MB_BASE + MB_SIZE == REPORT_BASE && (REPORT_BASE & 0x7F) == 0 &&
+               REPORT_BASE + 0x80 <= 0xA000 && LIST_BASE + LIST_SIZE <= 0xA000, "mailbox.h: the kernel's 8K");
+_Static_assert(CVS_LIST_MAX <= LIST_SIZE, "cvscreen.h: a list fits LIST");
 
 #define NCART_PIN   15
 #define NCART_BIT   (1u << NCART_PIN)
@@ -27,7 +35,7 @@
 #define PARK_US     60000           // RESET: not parked this long after, the BIOS took the title path
 #define PARK_GIVE_UP_US 20000000    // ...and reboot into the menu anyway after this
 #define REPORT_GAP_US 5000          // the kernel reads each report twice: one a frame counts
-#define SETTLED 3
+#define SETTLED CVCLOCK_SCALE(3)      // samples (at 150 MHz: cvclock.h scales them to the plugin's clock)
 
 static uint8_t rom_ram[0x8000] __attribute__((aligned(4)));
 static uint8_t handoff_ram[0x8000] __attribute__((aligned(4)));   // handoff.asm, RST 0 past it
@@ -41,6 +49,7 @@ static uint8_t line_gpio[15];
 // $8000 (GP0-15 all low), settled: the BIOS reading the header. Within a
 // second of starting, that is the kernel booting; later, RESET.
 static bool __scratch_x("serve") __attribute__((noinline)) on_header(void) {
+    CVCLOCK_PAD(19);                        // (serve()'s sample to the first here: 19 cycles at 150 MHz)
     for (uint i = 0; i < SETTLED; i++)
         if (sio_hw->gpio_in & 0xffffu) return false;
     return timer_hw->timerawl - t_serve > BOOT_US;
@@ -59,7 +68,7 @@ static void __attribute__((noinline)) __not_in_flash_func(serve_traced)(const ui
         if (pins & NCART_BIT) { done = false; prev = ~0u; continue; }
         if (done) continue;
         if (pins != prev) { prev = pins; same = 0; continue; }
-        if (++same < 2) continue;
+        if (++same < CVCLOCK_SCALE(2)) continue;
         done = true;
         uint32_t off = ht_off(&ht_u, pins), t = timer_hw->timerawl;
         if (off == 0) {
@@ -132,9 +141,14 @@ static void mailbox_setup(const uint8_t *addr_line, const uint8_t *data_bit) {
         fidx_lo[v] = (uint16_t)lo;
         if (v < 128) fidx_hi[v] = (uint16_t)hi;
     }
+    // the reports' window, REPORT_BASE-$8FFF (A7-A14 as REPORT_BASE has
+    // them: A7-A11 high, A12-A14 low), with nCART low
     win_val = 0;
-    for (uint l = 7; l < 15; l++) win_val |= 1u << line_gpio[l];
-    win_mask = win_val | NCART_BIT;
+    win_mask = NCART_BIT;
+    for (uint l = 7; l < 15; l++) {
+        win_mask |= 1u << line_gpio[l];
+        if ((REPORT_BASE - 0x8000u) >> l & 1) win_val |= 1u << line_gpio[l];
+    }
     a5_gpio = line_gpio[5];
     a6_gpio = line_gpio[6];
 }
@@ -164,6 +178,11 @@ void cvk_sound(const uint8_t snd[MB_SND_LEN]) {
 }
 
 void cvk_list(const uint8_t *list, size_t n, bool full, uint8_t seq) {
+    static const uint8_t none[1] = {LIST_END};
+    if (n > LIST_SIZE) {                    // it can't fit (cvs_update() makes none): the seq goes, nothing drawn
+        list = none;
+        n = 1;
+    }
     for (size_t i = 0; i < n; i++) rom_ram[findex(LIST_BASE - 0x8000 + i)] = perm_lut[list[i]];
     mb[MB_LIST_FULL] = full;
     mb[MB_LIST_SEQ] = seq;
@@ -174,7 +193,10 @@ void cvk_list(const uint8_t *list, size_t n, bool full, uint8_t seq) {
 // ---- reports --------------------------------------------------------------------------
 static uint32_t seen[4], heard_at[4];
 
+static volatile bool leaving;               // on the way back: the exit function runs, the tasks do nothing
+
 bool cvk_report(uint32_t t, int *kind, uint8_t *bits) {
+    if (leaving) return false;              // (core 1 has stopped)
     for (uint k = 0; k < 4; k++) {
         uint32_t c = report_n[k];
         if (c == seen[k]) continue;
@@ -210,7 +232,7 @@ void cvk_note(const char *s) {
 
 static inline void watch(uint32_t in, uint32_t t) {
     if (!(in & NCART_BIT) && driving && t - last_high > OFF_US)
-        for (int i = 0; i < 256 && !(in & NCART_BIT); i++) in = sio_hw->gpio_in;
+        for (int i = 0; i < CVCLOCK_SCALE(256) && !(in & NCART_BIT); i++) in = sio_hw->gpio_in;
     if (in & NCART_BIT) {
         last_high = t;
         if (!driving) {
@@ -230,11 +252,24 @@ static inline void watch(uint32_t in, uint32_t t) {
 }
 
 // the menu is the flash's boot image (a watchdog reboot is a normal boot);
-// the outputs go off first, so the parked console reads $00 until it's served
+// the outputs go off first, so the parked console reads $00 until it's served.
+// The plugin's exit function runs then, with the watchdog set to
+// CVK_EXIT_MS, so the reboot comes whatever it does (handoff.asm waits for
+// a title as long as it takes).
+static void (*on_exit)(void);
+void cvk_on_exit(void (*fn)(void)) { on_exit = fn; }
+
 static void __attribute__((noreturn)) to_menu_now(uint32_t why) {
     multicore_reset_core1();
     ht_mark(HT_Y_RESET, timer_hw->timerawl, HM_REBOOT, why);
     sio_hw->gpio_oe_clr = PD_MASK;
+    void (*fn)(void) = on_exit;
+    on_exit = NULL;                         // once, whatever it does
+    if (fn && !leaving) {
+        leaving = true;
+        watchdog_enable(CVK_EXIT_MS, true); // its time: then a normal boot, into the menu
+        fn();
+    }
     cvl_t *b = CVL_BLOCK;
     if (cvl_ok(b)) cvl_return(b, note[0] ? note : NULL);   // started by the menu: what to say
     watchdog_reboot(0, 0, 1);
@@ -283,6 +318,7 @@ static uint32_t t_menu;
 static bool titled;
 
 void cvk_task(uint32_t t) {
+    if (leaving) return;                    // (the exit function calls it)
     watch(sio_hw->gpio_in, t);
     if (to_menu && !t_menu) {
         t_menu = t | 1;
@@ -318,6 +354,10 @@ void cvk_start(const cvk_config_t *c) {
     for (uint p = PD_SHIFT; p < PD_SHIFT + 8; p++)
         gpio_init(p);                       // outputs only once watch() sees the console
     gpio_init(LED_PIN);
+    // 1.18: the menu's light off. The LED's output enable held off by its
+    // override, so watch() lights nothing (and is as it was).
+    if (cvl_light_off(CVL_BLOCK))
+        hw_set_bits(&io_bank0_hw->io[LED_PIN].ctrl, GPIO_OVERRIDE_LOW << IO_BANK0_GPIO0_CTRL_OEOVER_LSB);
     memcpy(rom_ram, c->image, sizeof rom_ram);
     mailbox_setup(c->addr_line, c->data_bit);
     memset(handoff_ram, perm_lut[0xC7], sizeof handoff_ram);

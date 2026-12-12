@@ -46,6 +46,11 @@ const char *swpro_step_name(int step) {
     return step >= 0 && step <= SWPRO_RUN ? name[step] : "?";
 }
 
+uint8_t swpro_lights(int player) {
+    static const uint8_t lights[8] = {0x1, 0x3, 0x7, 0xf, 0x9, 0x5, 0xd, 0x6};   // (SDL's, for the Switch 2 too)
+    return lights[player >= 1 && player <= 8 ? player - 1 : 0];
+}
+
 int16_t swpro_axis(const swpro_axis_t *a, int raw) {
     int d = raw - a->centre, span = d >= 0 ? a->above : a->below;
     if (span < 64) span = 64;
@@ -104,7 +109,7 @@ static bool send_step(swpro_t *s, swpro_send_fn send, void *ctx) {
         return subcommand(s, send, ctx, 0x10, a, 5);
     }
     case SWPRO_MODE:  a[0] = 0x30; return subcommand(s, send, ctx, 0x03, a, 1);
-    case SWPRO_LIGHT: a[0] = 0x01; return subcommand(s, send, ctx, 0x30, a, 1);
+    case SWPRO_LIGHT: a[0] = swpro_lights(s->player); return subcommand(s, send, ctx, 0x30, a, 1);
     }
     return true;
 }

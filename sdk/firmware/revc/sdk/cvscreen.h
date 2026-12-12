@@ -21,7 +21,8 @@
 
 #include "../midihello/vdp.h"
 
-#define CVS_LIST_MAX   8192         // a list's bytes: ~70 ms on the Z80
+#define CVS_LIST_MAX   4096         // a list's bytes, mailbox.h's LIST_SIZE: ~50 ms on the Z80
+                                    // (a whole screen, about 12.6K, goes as several)
 #define CVS_TIMEOUT_US 1000000
 
 // Bring the canvas up to date. all: the console's screen is blank, draw

@@ -19,6 +19,7 @@ void cvs_report(cvs_t *s, bool hello, uint8_t seq5, uint32_t now_us) {
 
 size_t cvs_update(cvs_t *s, cvs_draw_fn draw, void *ctx, uint8_t *list, size_t max, uint32_t now_us) {
     if (!s->ready || s->out) return 0;
+    if (max > CVS_LIST_MAX) max = CVS_LIST_MAX;     // the kernel's list is 4K: a bigger buffer doesn't change that
     bool full = s->full;
     if (full) {
         s->full = false;

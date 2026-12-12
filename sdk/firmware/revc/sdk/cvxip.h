@@ -4,7 +4,8 @@
 // the plugin's flash slot at 0x10000000 but leaves the flash in the slow
 // serial read (03h): a cache miss streams at about 1.5 MB/s. cvxip_fast()
 // switches it to quad I/O reads (EBh) at clk_sys / 2, about 28 MB/s a miss
-// at 150 MHz (xiptest/), keeping the slot's mapping. If the slot doesn't
+// at 150 MHz (xiptest/), keeping the slot's mapping (at CLOCK 200, clk_sys /
+// 3: 67 MHz, CLOCK.md). If the slot doesn't
 // read back the same afterwards, the serial read comes back.
 //
 // Call it first thing in main(): before cvf_start() (core 1 must not be

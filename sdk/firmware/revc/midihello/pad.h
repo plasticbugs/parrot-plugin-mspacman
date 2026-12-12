@@ -3,8 +3,8 @@
 // Once a frame midihello.asm reads the joystick and the keypad and then
 // reads ROM at an address that carries what it read:
 //
-//   $FFC0 | lines | fire << 4    joystick: lines N E S W, the left fire button
-//   $FFE0 | lines | fire << 4    keypad: the 4 code lines, the right fire button
+//   $8FC0 | lines | fire << 4    joystick: lines N E S W, the left fire button
+//   $8FE0 | lines | fire << 4    keypad: the 4 code lines, the right fire button
 //
 // all as read: low = pressed. The cart sees the address (A0-A5) and hands
 // it to pad_report(). Plain C: the firmware and the Mac tests share it.
@@ -12,7 +12,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define PAD_REPORT_BASE  0xFFC0     // A5 = 0 joystick, 1 keypad
+#define PAD_REPORT_BASE  0x8FC0     // A5 = 0 joystick, 1 keypad
 #define PAD_KEYPAD       0x20
 
 enum { PAD_STAR = 10, PAD_HASH = 11 };

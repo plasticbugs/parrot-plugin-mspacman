@@ -15,8 +15,8 @@
 //
 // The start is the one Linux's hid-nintendo uses: handshake, 3 Mbaud,
 // handshake, no timeout; then the sticks' factory calibration from the
-// pad's SPI flash (subcommand 10), full reports (03 30), the player 1 light
-// (30 01). Each step waits for its reply and is tried 3 times; a step that
+// pad's SPI flash (subcommand 10), full reports (03 30), the player's lights
+// (30 01 for player 1, 30 03 for 2). Each step waits for its reply and is tried 3 times; a step that
 // never gets one is skipped, so a pad that does only part of this still
 // comes up (and so does one that never takes a report at all, after half a
 // second a step). Without a full report for a second it starts over.
@@ -56,6 +56,7 @@ typedef struct {
     uint32_t step_us, sent_us;  // when the step began; when its report went
     uint32_t run_us;            // when RUN began (or the last full report)
     uint8_t tries, counter;
+    uint8_t player;             // its slot, 1 or 2, for its lights (0: 1); set after swpro_init()
     swpro_axis_t axis[4];       // lx, ly, rx, ry
     bool calibrated[2];         // left, right: from the pad (else the defaults)
     gamepad_t pad;
@@ -84,3 +85,7 @@ const char *swpro_step_name(int step);
 
 // The sticks: a raw value (0-4095) on an axis, calibrated.
 int16_t swpro_axis(const swpro_axis_t *a, int raw);
+// The player lights as the Switch shows players 1-8: 1, 3, 7, f, 9, 5, d, 6
+// (bit 0 the light nearest the left). The Switch 2 Pro's are the same
+// (sw2pro.c). 0, or past 8: player 1's.
+uint8_t swpro_lights(int player);

@@ -1,11 +1,20 @@
 // cvxip.c: see cvxip.h. Ported from xiptest/xiphello.c's set_mode.
 #include "cvxip.h"
+#include "cvclock.h"
 
 #include "pico/bootrom.h"
 #include "hardware/structs/qmi.h"
 #include "hardware/sync.h"
 
 #define CHECK_WORDS 1024                    // the slot's first 4K
+
+// the flash's SCK: clk_sys / 2, 75 MHz at 150 MHz. At 200 MHz that would be
+// 100 MHz, which nothing has tried on this board: / 3 (67 MHz) instead.
+#if CVCART_CLOCK_MHZ > 150
+#define XIP_CLKDIV 3
+#else
+#define XIP_CLKDIV 2
+#endif
 
 // the slot's first 4K as the flash holds it, past the translation; ATRANS0
 // maps 0x10000000 onwards from its base (4K units, bits 11:0)
@@ -24,7 +33,7 @@ bool __no_inline_not_in_flash_func(cvxip_fast)(void) {
     uint32_t at[8], timing = qmi_hw->m[0].timing;
     for (int i = 0; i < 8; i++) at[i] = qmi_hw->atrans[i];
     const uint32_t ref = slot_sum(at[0]);
-    rom_flash_select_xip_read_mode(BOOTROM_XIP_MODE_EBH_QUAD, 2);
+    rom_flash_select_xip_read_mode(BOOTROM_XIP_MODE_EBH_QUAD, XIP_CLKDIV);
     for (int i = 0; i < 8; i++) qmi_hw->atrans[i] = at[i];
     rom_flash_flush_cache();
     const bool ok = slot_sum(at[0]) == ref;

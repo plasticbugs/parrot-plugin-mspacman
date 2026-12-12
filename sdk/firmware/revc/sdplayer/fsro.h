@@ -1,21 +1,25 @@
 // fsro -- minimal FAT16 / FAT32 / exFAT on the first usable partition (MBR,
 // GPT, or none): list any directory, find a file by path, and map a file's
-// sectors to card LBAs.  512-byte sectors only (every SD card).  Portable C:
-// the firmware and the host test both build it.
+// sectors to card LBAs, however many pieces it is in (fs_open).  512-byte
+// sectors only (every SD card).  Portable C: the firmware and the host test
+// both build it.  (FAT12, cards of 64 MB or less, isn't mounted.)
 //
 // Writing (the Game Boy's save files, the menu's plugin manager): overwrite
 // a file's sectors in place, make a new file in a folder (fs_create), which
-// adds a cluster to the folder when it is full, and delete a file
-// (fs_delete). Nothing is renamed, and a file never changes size.
+// adds a cluster to the folder when it is full, make a folder (fs_mkdir),
+// delete a file (fs_delete) and rename one in its folder (fs_rename). A file never
+// changes size.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 
 #define FS_NAME      64                    // stored name, truncated (matching uses the full name)
 #define FS_LNAME     256                   // a full name, with its 0
-#define FS_MAX_EXT   1024                  // fragments per open file (12 KB)
+#define FS_MAX_EXT   1024                  // runs of clusters an open file keeps in its table (12 KB)
+#define FS_MAX_CK    (FS_MAX_EXT * 3)      // a file in more runs: clusters kept, in the same 12 KB
 
 enum { FS_FAT16 = 16, FS_FAT32 = 32, FS_EXFAT = 64 };
+// (FS_EFRAG: fs_open doesn't give it any more; a file in any number of pieces opens)
 enum { FS_OK = 0, FS_EIO = -1, FS_ENOFS = -2, FS_ENOFILE = -3, FS_ECHAIN = -4, FS_EFRAG = -5, FS_ENOTDIR = -6,
        FS_EFULL = -7, FS_ENAME = -8, FS_ENOWRITE = -9 };
 enum { FS_A_RDONLY = 0x01, FS_A_HIDDEN = 0x02, FS_A_SYSTEM = 0x04, FS_A_DIR = 0x10 };   // fs_file_t.attr
@@ -66,17 +70,33 @@ typedef struct {
     uint32_t cache_lba;
     uint8_t cache[512];
     fs_dir_t dir;                          // fs_scan's and fs_find's
-    // the open file
-    fs_ext_t ext[FS_MAX_EXT];
+    // The open file: its runs of clusters (ext, next of them). A file in
+    // more runs than FS_MAX_EXT keeps every 2^ck_shift-th cluster instead
+    // (ck; chain true, next 0), and fs_lba follows the FAT from the nearest
+    // one before, or from the last cluster it looked up (w_ci, w_clus).
+    union {
+        fs_ext_t ext[FS_MAX_EXT];
+        uint32_t ck[FS_MAX_CK];
+    };
     int next;
     uint32_t nsec, cursor;
+    bool chain;
+    uint32_t ck_shift, w_ci, w_clus;
+    uint32_t pieces;                       // runs of clusters the file is in
 } fs_t;
 
 int fs_mount(fs_t *fs, fs_read_fn rd);
 // the root directory's files that want() keeps -> files[], up to max, in
 // directory order: how many, or < 0 an error
 int fs_scan(fs_t *fs, fs_want_fn want, fs_file_t *files, int max);
-int fs_open(fs_t *fs, const fs_file_t *f); // map a file's clusters
+// Map a file's clusters, following its whole FAT chain (FS_ECHAIN if it
+// ends early). Any number of pieces: in up to FS_MAX_EXT runs fs_lba looks
+// in the table, as it always has. In more, fs_lba may read the FAT (one
+// sector, cached in fs->cache): never while the file has FS_MAX_CK clusters
+// or fewer (96 MB in 32K clusters: each one is kept), else up to
+// 2^ck_shift - 1 links for a seek, and one link for each new cluster read in
+// order.
+int fs_open(fs_t *fs, const fs_file_t *f);
 
 // Listing a directory: every entry but "." and "..", in directory order,
 // hidden and system ones too (attr says). fs_dir_next: 1 = *e is the next
@@ -87,7 +107,7 @@ int fs_dir_next(fs_t *fs, fs_dir_t *d, fs_file_t *e);
 // any case (ASCII); a character outside ASCII reads as '?'. Uses fs->dir.
 int fs_find(fs_t *fs, const char *path, fs_file_t *e);
 int fs_dir_open_path(fs_t *fs, fs_dir_t *d, const char *path);
-uint32_t fs_lba(fs_t *fs, uint32_t sec);   // file sector -> LBA; 0 = past the end
+uint32_t fs_lba(fs_t *fs, uint32_t sec);   // file sector -> LBA; 0 = past the end, or the FAT didn't read
 const char *fs_type_name(const fs_t *fs);
 
 // ---- writing ---------------------------------------------------------------------
@@ -103,8 +123,14 @@ int fs_name16(fs_t *fs, const char *dirpath, uint32_t clus, uint16_t *name, int 
 // clusters are contiguous where the card has a run free (exFAT: only then).
 // A full folder gets a cluster more (FAT16's root can't). The FAT, the
 // bitmap and FSInfo are written before the directory entries, so a write
-// cut short leaves at worst clusters marked used that no file owns.
+// cut short leaves at worst clusters marked used that no file owns. (On FAT,
+// when the name's entries fall in two sectors of the folder, the cut can
+// come between them: long-name pieces with no file after them, which every
+// reader skips and fsck removes. textedit/test/run.sh meets both.)
 int fs_create(fs_t *fs, const char *dirpath, const uint16_t *name, int n, uint32_t size, fs_file_t *out, bool *made);
+// The same, but a file that isn't there is made empty: 0 bytes, no clusters
+// (a text editor's empty file).
+int fs_create_empty(fs_t *fs, const char *dirpath, const uint16_t *name, int n, fs_file_t *out, bool *made);
 // Delete the file `name` (matched as fs_create matches) in dirpath: FS_ENOFILE
 // if it isn't there, FS_ENAME if it's a folder. Its directory entries are
 // marked deleted first (FAT: 0xE5 in the short-name entry and every long-name
@@ -117,6 +143,20 @@ int fs_create(fs_t *fs, const char *dirpath, const uint16_t *name, int n, uint32
 // fs->dir. If it was the file fs_open() mapped, don't write through that map
 // after: it isn't told.
 int fs_delete(fs_t *fs, const char *dirpath, const uint16_t *name, int n);
+// Rename the file `name` in dirpath to `to`, in the same folder: FS_ENOFILE
+// if it isn't there, FS_ENAME if it's a folder or `to` is taken (in any
+// case). Its old entries are marked deleted first, then the new ones are
+// written with its clusters, size, attributes and times: a write cut short
+// between them loses the file's name (its clusters stay marked used, owned
+// by nothing), never gives one file two names. Uses fs->dir.
+int fs_rename(fs_t *fs, const char *dirpath, const uint16_t *name, int n, const uint16_t *to, int nto);
+// The folder `name` in dirpath. If it is there, *out is it and *made false
+// (a file of that name: FS_ENAME). If not, it is made, empty, *made true: one
+// cluster, marked in the FAT or the bitmap first, then zeroed (FAT: with its
+// "." and ".." entries), then its entry written in dirpath. So a write cut
+// short leaves at worst a cluster marked used that nothing owns. FAT16's
+// top folder can't grow: FS_EFULL when it is full.
+int fs_mkdir(fs_t *fs, const char *dirpath, const uint16_t *name, int n, fs_file_t *out, bool *made);
 // sector sec of the file fs_open() opened: write buf there
 int fs_write_sec(fs_t *fs, uint32_t sec, const uint8_t *buf);
 

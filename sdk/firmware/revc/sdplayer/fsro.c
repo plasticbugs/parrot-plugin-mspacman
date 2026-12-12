@@ -312,10 +312,35 @@ int fs_dir_open_path(fs_t *fs, fs_dir_t *d, const char *path) {
 }
 
 // ---- files --------------------------------------------------------------------
+// A file in more runs than the table holds (fs_open found run FS_MAX_EXT + 1):
+// the chain followed again from the start, keeping every 2^ck_shift-th
+// cluster, the fewest gaps that fit FS_MAX_CK. fs_lba finds the rest in the
+// FAT (walk_lba).
+static int open_chain(fs_t *fs, uint32_t c, uint32_t nclus) {
+    uint32_t sh = 0, prev = 0, runs = 0;
+    while ((nclus - 1) >> sh >= FS_MAX_CK) sh++;
+    fs->next = 0;                          // (ck takes the table's place)
+    fs->chain = true;
+    fs->ck_shift = sh;
+    for (uint32_t i = 0; i < nclus; i++) {
+        if (!c) { fs->chain = false; fs->nsec = 0; return FS_ECHAIN; }
+        if (!(i & ((1u << sh) - 1))) fs->ck[i >> sh] = c;
+        if (!i || c != prev + 1) runs++;
+        prev = c;
+        if (i + 1 < nclus) c = next_clus(fs, c);
+    }
+    fs->pieces = runs;
+    fs->w_ci = 0;
+    fs->w_clus = fs->ck[0];
+    return FS_OK;
+}
+
 int fs_open(fs_t *fs, const fs_file_t *f) {
     if (f->is_dir) return FS_ENOFILE;
     fs->next = 0;
     fs->cursor = 0;
+    fs->chain = false;
+    fs->pieces = 0;
     fs->nsec = (uint32_t)((f->size + 511) / 512);
     uint32_t nclus = (fs->nsec + (1u << fs->spc_shift) - 1) >> fs->spc_shift;
     if (!nclus || f->size >> 32) return FS_ENOFILE;
@@ -324,7 +349,7 @@ int fs_open(fs_t *fs, const fs_file_t *f) {
     if (f->contig) {
         if (c - 2 + nclus > fs->nclus) return FS_ECHAIN;
         fs->ext[0] = (fs_ext_t){0, clus_lba(fs, c), nclus};
-        fs->next = 1;
+        fs->next = fs->pieces = 1;
         return FS_OK;
     }
     for (uint32_t i = 0; i < nclus; i++) {
@@ -333,12 +358,27 @@ int fs_open(fs_t *fs, const fs_file_t *f) {
         uint32_t lba = clus_lba(fs, c);
         if (x && x->lba + (x->n << fs->spc_shift) == lba) x->n++;
         else {
-            if (fs->next == FS_MAX_EXT) return FS_EFRAG;
+            if (fs->next == FS_MAX_EXT) return open_chain(fs, f->first_clus, nclus);
             fs->ext[fs->next++] = (fs_ext_t){i, lba, 1};
         }
         if (i + 1 < nclus) c = next_clus(fs, c);
     }
+    fs->pieces = (uint32_t)fs->next;
     return FS_OK;
+}
+
+// chain: file cluster ci, from the last one looked up if that is on the way,
+// else from the kept cluster before it, following the FAT. (Not inlined: the
+// table's path in fs_lba compiles as it did.)
+static uint32_t __attribute__((noinline)) walk_lba(fs_t *fs, uint32_t sec, uint32_t ci) {
+    uint32_t at = ci >> fs->ck_shift << fs->ck_shift, c;
+    if (fs->w_ci <= ci && fs->w_ci >= at) { at = fs->w_ci; c = fs->w_clus; }
+    else c = fs->ck[ci >> fs->ck_shift];
+    for (; at < ci; at++)
+        if (!(c = next_clus(fs, c))) return 0;
+    fs->w_ci = ci;
+    fs->w_clus = c;
+    return clus_lba(fs, c) + (sec & ((1u << fs->spc_shift) - 1));
 }
 
 uint32_t fs_lba(fs_t *fs, uint32_t sec) {
@@ -347,7 +387,7 @@ uint32_t fs_lba(fs_t *fs, uint32_t sec) {
     int k = (int)fs->cursor;
     if (k >= fs->next || fs->ext[k].fclus > ci) k = 0;
     while (k < fs->next && ci >= fs->ext[k].fclus + fs->ext[k].n) k++;
-    if (k == fs->next) return 0;
+    if (k == fs->next) return fs->chain ? walk_lba(fs, sec, ci) : 0;
     fs->cursor = (uint32_t)k;
     return fs->ext[k].lba + ((ci - fs->ext[k].fclus) << fs->spc_shift) + (sec & ((1u << fs->spc_shift) - 1));
 }
@@ -881,7 +921,30 @@ static void make_sfn(uint8_t *sfn, const uint16_t *name, int n) {
     }
 }
 
-static int create_fat(fs_t *fs, const fs_file_t *dir, const fs_file_t *parent, scan_t *sc, uint32_t size, fs_file_t *out) {
+// a new folder's cluster on FAT: zeros, then "." (itself) and ".." (its
+// parent; 0 for the root, on FAT32 too) in its first sector
+static int fat_dots(fs_t *fs, uint32_t first, uint32_t up) {
+    int r = zero_clus(fs, first);
+    if (r) return r;
+    uint8_t *b = w_buf;
+    memset(b, 0, 512);
+    if (fs->type == FS_FAT32 && up == fs->root_clus) up = 0;
+    for (int i = 0; i < 2; i++) {
+        uint8_t *e = b + i * 32;
+        const uint32_t c = i ? up : first;
+        memset(e, ' ', 11);
+        e[0] = '.';
+        if (i) e[1] = '.';
+        e[11] = FS_A_DIR;
+        st16(e + 14, FAT_TIME); st16(e + 16, FAT_DATE); st16(e + 18, FAT_DATE);
+        st16(e + 20, fs->type == FS_FAT32 ? c >> 16 : 0);
+        st16(e + 22, FAT_TIME); st16(e + 24, FAT_DATE);
+        st16(e + 26, c & 0xFFFF);
+    }
+    return put(fs, clus_lba(fs, first), b) ? FS_OK : FS_EIO;
+}
+
+static int create_fat(fs_t *fs, const fs_file_t *dir, const fs_file_t *parent, scan_t *sc, uint32_t size, bool folder, fs_file_t *out) {
     int need = sc->need;
     int d = 1;                             // the short name's tail: the first digit not taken
     while (d <= 9 && sc->tails >> d & 1) d++;
@@ -889,7 +952,11 @@ static int create_fat(fs_t *fs, const fs_file_t *dir, const fs_file_t *parent, s
     sc->sfn[7] = (uint8_t)('0' + d);
     uint32_t cbytes = 512u << fs->spc_shift, first;
     int r = room(fs, dir, parent, sc);
-    if (r || (r = fat_alloc(fs, (size + cbytes - 1) / cbytes, &first))) return r;
+    if (r) return r;
+    if (folder) {                          // one cluster: the FAT, then its contents, then (below) its entry
+        if ((r = fat_alloc(fs, 1, &first)) || (r = fat_dots(fs, first, dir->first_clus))) return r;
+    } else if (!size) first = 0;           // an empty file has no clusters
+    else if ((r = fat_alloc(fs, (size + cbytes - 1) / cbytes, &first))) return r;
     uint8_t *ents = w_ents;
     memset(ents, 0, sizeof w_ents);
     int nl = need - 1;
@@ -908,23 +975,28 @@ static int create_fat(fs_t *fs, const fs_file_t *dir, const fs_file_t *parent, s
     }
     uint8_t *e = ents + nl * 32;
     memcpy(e, sc->sfn, 11);
-    e[11] = 0x20;                          // archive
+    e[11] = folder ? FS_A_DIR : 0x20;      // a folder, or archive
     st16(e + 14, FAT_TIME); st16(e + 16, FAT_DATE); st16(e + 18, FAT_DATE);
     st16(e + 20, fs->type == FS_FAT32 ? first >> 16 : 0);
     st16(e + 22, FAT_TIME); st16(e + 24, FAT_DATE);
     st16(e + 26, first & 0xFFFF);
     st32(e + 28, size);
     if ((r = put_entries(fs, sc->run, need, ents, false))) return r;
-    file_out(out, sc->name, sc->n, size, first, false, 0x20);
+    file_out(out, sc->name, sc->n, size, first, false, folder ? FS_A_DIR : 0x20);
     return FS_OK;
 }
 
-static int create_exfat(fs_t *fs, const fs_file_t *dir, const fs_file_t *parent, scan_t *sc, uint32_t size, fs_file_t *out) {
+static int create_exfat(fs_t *fs, const fs_file_t *dir, const fs_file_t *parent, scan_t *sc, uint32_t size, bool folder, fs_file_t *out) {
     int need = sc->need;
     static uint16_t map[256];
     uint32_t cbytes = 512u << fs->spc_shift, first;
     int r = ex_meta(fs);
-    if (r || (r = upcase_map(fs, map)) || (r = room(fs, dir, parent, sc)) || (r = bmp_alloc(fs, (size + cbytes - 1) / cbytes, &first))) return r;
+    if (r || (r = upcase_map(fs, map)) || (r = room(fs, dir, parent, sc))) return r;
+    if (folder) {                          // one cluster of zeros (no "." or ".." on exFAT): the bitmap, then it
+        size = cbytes;
+        if ((r = bmp_alloc(fs, 1, &first)) || (r = zero_clus(fs, first))) return r;
+    } else if (!size) first = 0;           // an empty file has no clusters
+    else if ((r = bmp_alloc(fs, (size + cbytes - 1) / cbytes, &first))) return r;
     uint16_t hash = 0;
     for (int i = 0; i < sc->n; i++) {
         uint16_t u = sc->name[i] < 256 ? map[sc->name[i]] : sc->name[i];
@@ -936,10 +1008,10 @@ static int create_exfat(fs_t *fs, const fs_file_t *dir, const fs_file_t *parent,
     uint8_t *f = ents, *st = ents + 32;
     f[0] = 0x85;
     f[1] = (uint8_t)(need - 1);
-    st16(f + 4, 0x20);
+    st16(f + 4, folder ? FS_A_DIR : 0x20);
     st32(f + 8, EX_STAMP); st32(f + 12, EX_STAMP); st32(f + 16, EX_STAMP);
     st[0] = 0xC0;
-    st[1] = 0x03;                          // allocation possible, no FAT chain
+    st[1] = size ? 0x03 : 0x01;            // allocation possible, no FAT chain (which needs a cluster)
     st[3] = (uint8_t)sc->n;
     st16(st + 4, hash);
     st64(st + 8, size);
@@ -955,11 +1027,12 @@ static int create_exfat(fs_t *fs, const fs_file_t *dir, const fs_file_t *parent,
     }
     st16(f + 2, set_sum(ents, need));
     if ((r = put_entries(fs, sc->run, need, ents, true))) return r;
-    file_out(out, sc->name, sc->n, size, first, true, 0x20);
+    file_out(out, sc->name, sc->n, size, first, size != 0, folder ? FS_A_DIR : 0x20);
     return FS_OK;
 }
 
-int fs_create(fs_t *fs, const char *dirpath, const uint16_t *name, int n, uint32_t size, fs_file_t *out, bool *made) {
+enum { MAKE_FILE, MAKE_EMPTY, MAKE_FOLDER };
+static int create(fs_t *fs, const char *dirpath, const uint16_t *name, int n, uint32_t size, int what, fs_file_t *out, bool *made) {
     *made = false;
     if (n < 1 || n > 255) return FS_ENAME;
     for (int i = 0; i < n; i++)
@@ -977,16 +1050,29 @@ int fs_create(fs_t *fs, const char *dirpath, const uint16_t *name, int n, uint32
     int r = find_dir(fs, dirpath, &dir, &parent);
     if (r || (r = scan(fs, &dir, &sc))) return r;
     if (sc.found) {
-        if (sc.file.is_dir) return FS_ENAME;  // a folder of that name
+        if (!sc.file.is_dir != (what != MAKE_FOLDER)) return FS_ENAME;   // a folder of that name (or a file, for a folder)
         *out = sc.file;
         return FS_OK;
     }
-    if (!size) return FS_ENOFILE;
+    if (!size && what == MAKE_FILE) return FS_ENOFILE;
     if (!fs->write) return FS_ENOWRITE;
-    r = fs->type == FS_EXFAT ? create_exfat(fs, &dir, &parent, &sc, size, out) : create_fat(fs, &dir, &parent, &sc, size, out);
+    const bool folder = what == MAKE_FOLDER;
+    r = fs->type == FS_EXFAT ? create_exfat(fs, &dir, &parent, &sc, size, folder, out) : create_fat(fs, &dir, &parent, &sc, size, folder, out);
     if (!r) *made = true;
     return r;
     #undef sc
+}
+
+int fs_create(fs_t *fs, const char *dirpath, const uint16_t *name, int n, uint32_t size, fs_file_t *out, bool *made) {
+    return create(fs, dirpath, name, n, size, MAKE_FILE, out, made);
+}
+
+int fs_create_empty(fs_t *fs, const char *dirpath, const uint16_t *name, int n, fs_file_t *out, bool *made) {
+    return create(fs, dirpath, name, n, 0, MAKE_EMPTY, out, made);
+}
+
+int fs_mkdir(fs_t *fs, const char *dirpath, const uint16_t *name, int n, fs_file_t *out, bool *made) {
+    return create(fs, dirpath, name, n, 0, MAKE_FOLDER, out, made);
 }
 
 // ---- deleting a file
@@ -1092,6 +1178,101 @@ int fs_delete(fs_t *fs, const char *dirpath, const uint16_t *name, int n) {
     if ((r = free_chain(fs, first, &freed, &low))) return r;
     return fs->type == FS_FAT32 ? fsinfo_freed(fs, freed, low) : FS_OK;
     #undef sc
+}
+
+// ---- renaming a file (in its folder)
+// The old entries are marked deleted first, then the new ones written, as
+// fs_create writes them but with the old file's clusters, size, attributes
+// and times. A write cut short between the two leaves clusters marked used
+// that no file owns (as a cut delete does), never two names for one file.
+int fs_rename(fs_t *fs, const char *dirpath, const uint16_t *name, int n, const uint16_t *to, int nto) {
+    if (n < 1 || n > 255 || nto < 1 || nto > 255) return FS_ENAME;
+    for (int i = 0; i < nto; i++)
+        if (to[i] < 0x20 || (to[i] < 128 && strchr("\"*/:<>?\\|", to[i]))) return FS_ENAME;
+    static pos_t old_pos[RUN_MAX];
+    static uint8_t old_set[RUN_MAX * 32];
+    static uint16_t map[256];
+    scan_t *sc = &w_sc;
+    memset(sc, 0, sizeof *sc);
+    sc->name = name;
+    sc->n = n;
+    memset(sc->sfn, 0xFF, sizeof sc->sfn);
+    fs_file_t dir, parent;
+    int r = find_dir(fs, dirpath, &dir, &parent);
+    if (r || (r = scan(fs, &dir, sc))) return r;
+    if (!sc->found) return FS_ENOFILE;
+    if (sc->file.is_dir) return FS_ENAME;  // a folder: not this
+    if (!fs->write) return FS_ENOWRITE;
+    const int nold = sc->nset;
+    if (fs->type == FS_EXFAT) {
+        if (nold < 3 || nold != sc->set[1] + 1 || sc->set[32] != 0xC0) return FS_ECHAIN;
+    } else if (!nold || sc->set[(nold - 1) * 32 + 11] == 0x0F)
+        return FS_ECHAIN;                  // (the short-name entry must be in the set)
+    memcpy(old_set, sc->set, (size_t)nold * 32);
+    memcpy(old_pos, sc->setpos, sizeof old_pos[0] * (size_t)nold);
+    // the new name: not there, and a run of entries for it
+    memset(sc, 0, sizeof *sc);
+    sc->name = to;
+    sc->n = nto;
+    sc->need = fs->type == FS_EXFAT ? 2 + (nto + 14) / 15 : (nto + 12) / 13 + 1;
+    if (sc->need > RUN_MAX) return FS_ENAME;
+    if (fs->type != FS_EXFAT) make_sfn(sc->sfn, to, nto);
+    else memset(sc->sfn, 0xFF, sizeof sc->sfn);
+    if ((r = scan(fs, &dir, sc))) return r;
+    if (sc->found) return FS_ENAME;        // taken (or the same name in another case)
+    if (fs->type == FS_EXFAT && ((r = ex_meta(fs)) || (r = upcase_map(fs, map)))) return r;
+    const int need = sc->need;
+    uint8_t *ents = w_ents;
+    memset(ents, 0, sizeof w_ents);
+    if (fs->type == FS_EXFAT) {
+        uint16_t hash = 0;
+        for (int i = 0; i < nto; i++) {
+            uint16_t u = to[i] < 256 ? map[to[i]] : to[i];
+            hash = (uint16_t)(((hash & 1) ? 0x8000 : 0) + (hash >> 1) + (u & 0xFF));
+            hash = (uint16_t)(((hash & 1) ? 0x8000 : 0) + (hash >> 1) + (u >> 8));
+        }
+        uint8_t *f = ents, *st = ents + 32;
+        memcpy(f, old_set, 32);            // the File entry: attributes, times
+        f[1] = (uint8_t)(need - 1);
+        memcpy(st, old_set + 32, 32);      // the Stream entry: flags, sizes, first cluster
+        st[3] = (uint8_t)nto;
+        st16(st + 4, hash);
+        for (int i = 2; i < need; i++) {
+            uint8_t *e = ents + i * 32;
+            e[0] = 0xC1;
+            for (int c = 0; c < 15; c++) {
+                int p = (i - 2) * 15 + c;
+                st16(e + 2 + 2 * c, p < nto ? to[p] : 0);
+            }
+        }
+        st16(f + 2, set_sum(ents, need));
+    } else {
+        int d = 1;                         // the short name's tail: the first digit not taken
+        while (d <= 9 && sc->tails >> d & 1) d++;
+        if (d > 9) return FS_ENAME;
+        sc->sfn[7] = (uint8_t)('0' + d);
+        int nl = need - 1;
+        uint8_t sum = sfn_sum(sc->sfn);
+        static const uint8_t off[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+        for (int i = 0; i < nl; i++) {    // entry i holds piece nl - i (the last piece first)
+            uint8_t *e = ents + i * 32;
+            int seq = nl - i;
+            e[0] = (uint8_t)(seq | (i == 0 ? 0x40 : 0));
+            e[11] = 0x0F;
+            e[13] = sum;
+            for (int c = 0; c < 13; c++) {
+                int p = (seq - 1) * 13 + c;
+                st16(e + off[c], p < nto ? to[p] : p == nto ? 0 : 0xFFFF);
+            }
+        }
+        uint8_t *e = ents + nl * 32;
+        memcpy(e, old_set + (nold - 1) * 32, 32);   // the short-name entry: clusters, size, times
+        memcpy(e, sc->sfn, 11);
+        e[12] = 0;                         // (no lower-case flags: the long name has the case)
+    }
+    if ((r = room(fs, &dir, &parent, sc))) return r;
+    if ((r = unmark(fs, old_pos, nold))) return r;
+    return put_entries(fs, sc->run, need, ents, fs->type == FS_EXFAT);
 }
 
 #ifdef FSRO_TEST

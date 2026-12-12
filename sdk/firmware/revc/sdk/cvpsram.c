@@ -46,7 +46,10 @@ static void __no_inline_not_in_flash_func(probe)(void) {
     restore_interrupts(irq);
 }
 
-// QPI read 0xEB (6 wait clocks) and write 0x38 at clk_sys / 2.
+// QPI read 0xEB (6 wait clocks) and write 0x38 at clk_sys / 2: 75 MHz at
+// 150 MHz, 100 MHz at 200 (the APS6404L's limit is 109 MHz at 3.3 V while a
+// burst stays inside a 1K page: PAGEBREAK_1024; above 84 MHz it wants the
+// sample on the falling edge, which RXDELAY 2 is at clk_sys / 2).
 // APS6404L: CS low <= 8 us, CS high >= 18 ns
 static void __no_inline_not_in_flash_func(timing)(void) {
     const uint divisor = 2;

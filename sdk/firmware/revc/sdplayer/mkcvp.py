@@ -3,7 +3,7 @@
 
     mkcvp.py IN.uf2 OUT.cvp --id developer.name --name NAME --version 1.0.0
              [--by DEVELOPER] [--home /FOLDER] [--opens .ext ...] [--needs /PATH ...]
-             [--uses usb-host,usb-device,psram,dips] [--icon FILE] [--file-icon FILE]
+             [--uses usb-host,usb-device,psram,standalone,dips] [--icon FILE] [--file-icon FILE]
              [--xip] [--readme README.md]
 
 IN is an RP2350 no_flash binary packaged with a relative load map: the .uf2
@@ -30,6 +30,12 @@ file is taken as that text already, and checked. It goes after the image,
 with its offset and length in the header at 280 and 284 (docs/plugins.md),
 so the image's SHA-256, and with it the cart's copy in flash, is the same
 with or without one.
+
+--uses standalone: the plugin opens files (--opens) but can also start
+with none, as the Text Editor does with an empty page. The menu then lists
+it with the plugins that open no files, which always run on their own, and
+A starts it. Without it, a plugin that opens files is started only with
+one.
 
 --uses dips: the plugin keeps an arcade board's settings (lib/dips) in
 <name>.dip beside its first --needs file, <name> being that file's default
@@ -65,7 +71,7 @@ for _d in (HERE, os.path.join(HERE, "..", "sdk")):     # cvreadme.py: beside thi
 HDR = 512
 API = 1                                    # plugins.h's CVP_API
 NEEDS_AT, NEEDS, NEED_LEN = 288, 4, 48     # plugins.h's CVP_NEEDS_AT...
-FLAGS = {"usb-host": 1, "usb-device": 2, "psram": 4, "dips": 16}   # plugins.h's CVP_F_* (8 is standalone)
+FLAGS = {"usb-host": 1, "usb-device": 2, "psram": 4, "standalone": 8, "dips": 16}   # plugins.h's CVP_F_*
 UF2_MAGIC = (0x0A324655, 0x9E5D5157, 0x0AB16F30)
 FAMILY_ABSOLUTE = 0xE48BFF57               # RP2350-E10's workaround block: not part of the image
 
